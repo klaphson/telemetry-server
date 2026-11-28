@@ -29,6 +29,8 @@ struct SharedRingBuffer::Layout {
 
     alignas(cacheLineSize) std::atomic<std::uint32_t> producerClosed{0};
 
+    alignas(cacheLineSize) std::atomic<std::uint64_t> readerHeartbeat{0};
+
     alignas(cacheLineSize) std::array<telemetry::protocol::Frame, capacityFrames> slots{};
 };
 
@@ -121,7 +123,6 @@ bool SharedRingBuffer::tryPop(std::span<std::byte> frame) noexcept
     return true;
 }
 
-
 std::size_t SharedRingBuffer::tryPushBatch(std::span<const std::byte> frames) noexcept
 {
     using telemetry::protocol::kFrameSize;
@@ -165,8 +166,7 @@ std::size_t SharedRingBuffer::tryPopBatch(std::span<std::byte> frames) noexcept
 
     const std::uint64_t tail = m_layout->tail.load(std::memory_order_relaxed);
     const std::uint64_t head = m_layout->head.load(std::memory_order_acquire);
-    const auto count =
-        std::min(frames.size() / kFrameSize, static_cast<std::size_t>(head - tail));
+    const auto count = std::min(frames.size() / kFrameSize, static_cast<std::size_t>(head - tail));
 
     if (count == 0) {
         return 0;
@@ -238,4 +238,16 @@ bool SharedRingBuffer::producerClosed() const noexcept
     }
 
     return m_layout->producerClosed.load(std::memory_order_acquire) != 0;
+}
+
+void SharedRingBuffer::publishReaderHeartbeat() noexcept
+{
+    if (m_layout != nullptr) {
+        m_layout->readerHeartbeat.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+std::uint64_t SharedRingBuffer::readerHeartbeat() const noexcept
+{
+    return m_layout != nullptr ? m_layout->readerHeartbeat.load(std::memory_order_relaxed) : 0;
 }
