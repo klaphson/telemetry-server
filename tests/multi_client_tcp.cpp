@@ -50,12 +50,12 @@ using telemetry::protocol::kFrameSize;
 using telemetry::protocol::TelemetryRecord;
 using Clock = std::chrono::steady_clock;
 
-[[noreturn]] void fail(const std::string &message)
+[[noreturn]] void fail(std::string_view message)
 {
-    throw std::runtime_error(message);
+    throw std::runtime_error(std::string(message));
 }
 
-void require(bool condition, const std::string &message)
+void require(bool condition, std::string_view message)
 {
     if (!condition) {
         fail(message);
@@ -138,11 +138,20 @@ Frame record(std::uint32_t sensor, std::uint64_t sequence)
 
 std::vector<char> readFile(const fs::path &path)
 {
-    std::ifstream file(path, std::ios::binary);
+    // Read a bounded snapshot in bulk, even when a child is appending.
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         fail("cannot open file " + path.string());
     }
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto size = static_cast<std::streamoff>(file.tellg());
+    require(size >= 0, "cannot determine snapshot size");
+    std::vector<char> data(static_cast<std::size_t>(size));
+    file.seekg(0);
+    if (!data.empty()) {
+        file.read(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    require(static_cast<bool>(file), "cannot read complete file snapshot");
+    return data;
 }
 
 void writeFile(const fs::path &path, std::span<const Frame> frames)
@@ -173,20 +182,55 @@ std::size_t verifyRecords(const fs::path &path,
     for (std::size_t offset = 0; offset < data.size(); offset += kFrameSize) {
         const auto* const bytes = reinterpret_cast<const std::byte*>(data.data() + offset);
         const auto decoded = telemetry::protocol::decode({bytes, kFrameSize});
-        require(static_cast<bool>(decoded),
-                "invalid protocol frame at byte " + std::to_string(offset));
+        if (!decoded) {
+            fail("invalid protocol frame at byte " + std::to_string(offset));
+        }
         const auto sensor = decoded.record.sensorId;
-        require(expected.contains(sensor), "unexpected sensor " + std::to_string(sensor));
+        if (!expected.contains(sensor)) {
+            fail("unexpected sensor " + std::to_string(sensor));
+        }
         const std::uint64_t next = ++positions[sensor];
         const Frame correct = record(sensor, next);
-        require(std::memcmp(bytes, correct.data(), kFrameSize) == 0,
-                "corrupt, duplicate or out-of-order frame for sensor " + std::to_string(sensor) +
-                    " at sequence " + std::to_string(next));
+        if (std::memcmp(bytes, correct.data(), kFrameSize) != 0) {
+            fail("corrupt, duplicate or out-of-order frame for sensor " + std::to_string(sensor) +
+                 " at sequence " + std::to_string(next));
+        }
     }
     for (const auto &[sensor, count] : expected) {
         require(positions[sensor] == count, "missing frames for sensor " + std::to_string(sensor));
     }
     return static_cast<std::size_t>(expectedFrames);
+}
+
+// The active file is append-only in this test (no rotation). Scan only
+// new complete frames, and stop at the size observed when opening the file.
+bool scanForFrame(const fs::path &path, const Frame &frame, std::streamoff &offset)
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
+        fail("cannot open probe file " + path.string());
+    }
+    const auto size = static_cast<std::streamoff>(file.tellg());
+    require(size >= offset, "probe file shrank or tellg failed");
+    constexpr auto wireSize = static_cast<std::streamoff>(kFrameSize);
+    const auto end = size - size % wireSize;
+    file.seekg(offset);
+    require(static_cast<bool>(file), "cannot seek probe file");
+    std::array<Frame, 128> batch{};
+    while (offset < end) {
+        const auto count = std::min(end - offset, static_cast<std::streamoff>(sizeof(batch)));
+        file.read(reinterpret_cast<char*>(batch.data()), static_cast<std::streamsize>(count));
+        require(static_cast<bool>(file), "cannot read complete probe snapshot");
+        const auto frames = static_cast<std::size_t>(count / wireSize);
+        for (std::size_t index = 0; index < frames; ++index) {
+            if (batch[index] == frame) {
+                offset += static_cast<std::streamoff>(index + 1) * wireSize;
+                return true;
+            }
+        }
+        offset += count;
+    }
+    return false;
 }
 
 void verifierSelfTest()
@@ -224,6 +268,21 @@ void verifierSelfTest()
         require(std::string_view(error.what()).find("wrong file size") != std::string_view::npos,
                 "unexpected self-test error");
     }
+    // An incomplete tail must not be skipped when more bytes arrive.
+    writeFile(path, good);
+    fs::resize_file(path, 2 * kFrameSize + 17);
+    std::streamoff offset = 0;
+    require(!scanForFrame(path, good[2], offset), "partial probe was accepted");
+    require(offset == static_cast<std::streamoff>(2 * kFrameSize), "wrong probe cursor");
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::app);
+        file.write(reinterpret_cast<const char*>(good[2].data() + 17),
+                   static_cast<std::streamsize>(kFrameSize - 17));
+        require(static_cast<bool>(file), "cannot complete probe frame");
+    }
+    require(scanForFrame(path, good[2], offset), "completed probe was not found");
+    require(offset == static_cast<std::streamoff>(3 * kFrameSize), "wrong final probe cursor");
+    require(!scanForFrame(path, good[2], offset), "probe scanner revisited old bytes");
     std::cout << "multi-client C++20 verifier self-test: PASS\n";
 }
 
@@ -478,21 +537,6 @@ void waitForFile(const fs::path &path, std::uint64_t expectedBytes, ServerProces
     fail("timed out waiting for all persisted bytes");
 }
 
-bool fileContainsFrame(const fs::path &path, const Frame &frame)
-{
-    std::error_code error;
-    if (!fs::exists(path, error) || error) {
-        return false;
-    }
-    const auto data = readFile(path);
-    for (std::size_t i = 0; i + kFrameSize <= data.size(); i += kFrameSize) {
-        if (std::memcmp(data.data() + i, frame.data(), kFrameSize) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void runMode(const fs::path &binary, std::string_view mode)
 {
     TemporaryDirectory directory("telemetry-multi-");
@@ -502,6 +546,7 @@ void runMode(const fs::path &binary, std::string_view mode)
     try {
         ServerProcess server(binary, mode, port, dataPath, logPath);
         server.waitReady();
+        std::cout << "phase=concurrent_clients" << std::endl;
 
         const std::vector<ClientSpec> clients{
             {101, 1024, Behavior::Fast},     {102, 1024, Behavior::Fast},
@@ -518,6 +563,7 @@ void runMode(const fs::path &binary, std::string_view mode)
         sendClient(reconnect.get(), {206, 10, Behavior::Fast});
         expected[206] = 10;
 
+        std::cout << "phase=hot_client_probe" << std::endl;
         std::atomic<std::uint64_t> hotSent{0};
         std::exception_ptr hotError;
         std::jthread hot([&](std::stop_token stop) {
@@ -552,12 +598,17 @@ void runMode(const fs::path &binary, std::string_view mode)
                 sendAll(sock.get(), std::span{probe}.subspan(11));
             }
             const auto probeDeadline = Clock::now() + 8s;
-            while (Clock::now() < probeDeadline && !fileContainsFrame(dataPath, probe)) {
+            std::streamoff probeOffset = 0;
+            bool found = false;
+            while (Clock::now() < probeDeadline) {
                 require(server.running(), "server died during slow probe");
+                if (scanForFrame(dataPath, probe, probeOffset)) {
+                    found = true;
+                    break;
+                }
                 std::this_thread::sleep_for(20ms);
             }
-            require(fileContainsFrame(dataPath, probe),
-                    "probe was not persisted while the hot client was active");
+            require(found, "probe was not persisted while the hot client was active");
             const std::uint64_t progress = hotSent.load(std::memory_order_acquire);
             const auto progressDeadline = Clock::now() + 3s;
             while (hotSent.load(std::memory_order_acquire) < progress + 256 &&
@@ -585,7 +636,9 @@ void runMode(const fs::path &binary, std::string_view mode)
             (void)sensor;
             total += count;
         }
+        std::cout << "phase=wait_for_persistence frames=" << total << std::endl;
         waitForFile(dataPath, total * kFrameSize, server);
+        std::cout << "phase=graceful_shutdown" << std::endl;
         server.stopGracefully();
         const std::string logs = logContents(logPath);
         require(logs.find("[reader] EOF") != std::string::npos, "Reader did not log EOF");
@@ -594,6 +647,7 @@ void runMode(const fs::path &binary, std::string_view mode)
         if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
             std::cout << logs << '\n';
         }
+        std::cout << "phase=verify_records" << std::endl;
         const auto verified = verifyRecords(dataPath, expected);
         std::cout << "mode=" << mode << " clients=" << expected.size() << " frames=" << verified
                   << " hot_frames=" << hotCount << " verified=PASS\n";

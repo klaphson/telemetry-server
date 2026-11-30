@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <string>
@@ -130,23 +131,40 @@ struct ServerTestAccess {
         REQUIRE(ring.empty());
         REQUIRE(bytes <= SharedRingBuffer::capacityBytes);
         REQUIRE(bytes % frameSize == 0);
+        // Setup is not the behavior under test. Transfer 128 frames per
+        // assertion instead of paying Catch2 overhead for every frame.
+        constexpr std::size_t batchFrames = 128;
         const auto frame = frameBytes(0);
+        std::string batch;
+        batch.reserve(batchFrames * frameSize);
+        for (std::size_t i = 0; i < batchFrames; ++i) {
+            batch += frame;
+        }
         std::string expected;
         expected.reserve(bytes);
         while (expected.size() < bytes) {
-            REQUIRE(ring.tryPush(std::as_bytes(std::span(frame))));
-            expected += frame;
+            const auto count = std::min(bytes - expected.size(), batch.size());
+            const auto chunk = std::span<const char>{batch.data(), count};
+            REQUIRE(ring.tryPushBatch(std::as_bytes(chunk)) == count / frameSize);
+            expected.append(chunk.data(), chunk.size());
         }
+        REQUIRE(ring.pendingBytes() == bytes);
         return expected;
     }
 
     std::string readRing()
     {
         std::string result;
-        telemetry::protocol::Frame frame{};
-        while (ring.tryPop(frame)) {
-            result.append(reinterpret_cast<const char*>(frame.data()), frame.size());
+        result.reserve(ring.pendingBytes());
+        std::array<std::byte, 128 * frameSize> batch{};
+        while (true) {
+            const auto count = ring.tryPopBatch(batch);
+            if (count == 0) {
+                break;
+            }
+            result.append(reinterpret_cast<const char*>(batch.data()), count * frameSize);
         }
+        REQUIRE(ring.empty());
         if (!result.empty()) {
             REQUIRE(eventfd_write(spaceReady.fd, 1) == 0);
         }
