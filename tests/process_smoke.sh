@@ -13,7 +13,7 @@ cleanup() {
     if [[ -n "$reader_pid" ]]; then
         kill -KILL "$reader_pid" 2>/dev/null || true
     fi
-    if ((status != 0)); then
+    if ((status != 0)) || [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
         cat "$log" >&2
     fi
     rm -f "$log"

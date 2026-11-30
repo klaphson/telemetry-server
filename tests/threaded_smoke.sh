@@ -12,7 +12,7 @@ cleanup() {
         kill -KILL "$server_pid" 2>/dev/null || true
         wait "$server_pid" 2>/dev/null || true
     fi
-    if ((status != 0)); then
+    if ((status != 0)) || [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
         cat "$log" >&2
     fi
     rm -rf "$folder"
@@ -75,11 +75,19 @@ wait_for_exit 0
 grep -qF '[reader] EOF' "$log"
 printf '%b' "$frame" | cmp - "$data"
 
+if [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
+    cat "$log"
+fi
+
 # Reader can fail before Server starts waiting for events.
 "$1" --reader-mode thread --data-file "$folder/missing/telemetry.bin" >"$log" 2>&1 &
 server_pid=$!
 wait_for_exit 1
 grep -qF '[main] reader exited code=1' "$log"
+
+if [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
+    cat "$log"
+fi
 
 # Trigger a write failure after the threads are running. Ignore SIGXFSZ so
 # that the write returns EFBIG and Reader reports its own failure.

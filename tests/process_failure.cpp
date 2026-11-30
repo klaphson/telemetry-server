@@ -432,6 +432,9 @@ void runFailureCase(const fs::path &binary, std::string_view scenario)
         } else {
             fail("unknown failure scenario");
         }
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << logContents(log) << '\n';
+        }
         process.acceptCleanup();
         std::cout << "scenario=" << scenario << " PASS\n";
     } catch (...) {

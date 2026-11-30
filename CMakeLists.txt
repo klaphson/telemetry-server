@@ -18,7 +18,7 @@ if(TELEMETRY_PROFILE_CPU)
 endif()
 if(TELEMETRY_ENABLE_SANITIZERS)
     target_compile_options(telemetry_build_options INTERFACE
-        -fsanitize=address,undefined -fno-omit-frame-pointer
+        -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
     )
     target_link_options(telemetry_build_options INTERFACE -fsanitize=address,undefined)
 endif()

@@ -186,13 +186,41 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
-To enable AddressSanitizer and UndefinedBehaviorSanitizer, use a separate build:
+### Sanitizer test suite (Stage 29)
+
+Run AddressSanitizer (ASan), LeakSanitizer (LSan) and
+UndefinedBehaviorSanitizer (UBSan) against the existing CTest suite:
 
 ```bash
-cmake -S . -B build-sanitized -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-    -DTELEMETRY_ENABLE_SANITIZERS=ON
-cmake --build build-sanitized
+make sanitizer-test
 ```
+
+This configures and builds a separate Debug directory, `build-sanitized`,
+with ASan/UBSan instrumentation and non-recovering sanitizer checks.
+Normal Debug and Release benchmark binaries are unaffected.
+
+To run a focused selection after building:
+
+```bash
+make sanitizer-build
+bash tests/run_sanitizers.sh build-sanitized -R '^telemetry_monitoring_'
+```
+
+The runner uses strict ASAN_OPTIONS/UBSAN_OPTIONS, stores verbose CTest output
+and per-process ASan reports in a fresh `build-sanitized/sanitizer-logs.*`
+directory, and fails if a captured sanitizer diagnostic is found even when
+CTest itself passes. The integration harnesses expose child logs in this mode,
+including logs of expected failures. Do not use CTest flags that suppress
+test execution or output. A nonzero runner exit is a failure; inspect the
+diagnostic directory and fix the root cause before merging.
+
+Run without a debugger or tracer: LSan is incompatible with ptrace. Tests
+that intentionally use SIGKILL or _exit cannot perform normal exit leak checks.
+File-size limits may truncate diagnostics, and failures before diagnostic
+initialization may only appear as a failed test. ASan/UBSan do not prove
+absence of memory bugs, data races or deadlocks, and sanitizer builds are
+not suitable for throughput benchmarking. An ENOSPC test marked Skipped
+still needs the isolated tmpfs setup described below; it is not a pass.
 
 ## Command-line options
 

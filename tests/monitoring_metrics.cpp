@@ -17,6 +17,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -420,6 +421,9 @@ void run(const fs::path &binary, std::string_view mode)
                                 expected.size()) == 0,
                     "persisted frames were corrupted or reordered");
         }
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << readText(log) << '\n';
+        }
         std::cout << "metrics mode=" << mode << " accepted=64 verified=PASS\n";
     } catch (...) {
         try {
@@ -482,6 +486,9 @@ void runWatchdog(const fs::path &binary)
         server.stop();
         require(fs::file_size(data) == 64 * telemetry::protocol::kFrameSize,
                 "Reader did not persist queued frames after recovery");
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << readText(log) << '\n';
+        }
         std::cout << "watchdog idle/stall/recovery PASS\n";
     } catch (...) {
         std::cerr << readText(log) << '\n';
@@ -519,6 +526,9 @@ void runWriteFailure(const fs::path &binary, std::string_view mode)
                             "sync_latency_samples=0 ", "status=failure"}),
             "partial write failure metrics missing or incorrect");
         require(fs::file_size(data) == 16, "expected partial frame on disk");
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << server.capturedLog() << '\n';
+        }
         std::cout << "write failure mode=" << mode << " PASS\n";
     } catch (...) {
         server.drainLog();

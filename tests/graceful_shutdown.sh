@@ -20,7 +20,7 @@ cleanup() {
         wait "$server_pid" 2>/dev/null || true
     fi
 
-    if ((status != 0)); then
+    if ((status != 0)) || [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
         cat "$log" >&2
     fi
     rm -f "$log"
@@ -119,11 +119,19 @@ grep -qF \
     '[reader] EOF' \
     "$log"
 
+if [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
+    cat "$log"
+fi
+
 # Losing an idle reader must fail without another client write or shutdown signal.
 start_server "$1"
 kill -KILL "$reader_pid"
 wait_for_exit 1
 grep -qF "[main] reader terminated by signal=$(kill -l KILL)" "$log"
+
+if [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
+    cat "$log"
+fi
 
 # A storage-open failure is a normal child exit, not a signal termination.
 # The persisted data file is a regular file, so it cannot be a parent directory.
