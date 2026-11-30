@@ -233,6 +233,27 @@ bool scanForFrame(const fs::path &path, const Frame &frame, std::streamoff &offs
     return false;
 }
 
+// Bound the functional fairness workload, not production ingress. The hot
+// sender may have at most 8192 frames not yet observed in the output file.
+// Subtract ALL expected non-hot frames, even those not yet written, to obtain
+// a conservative lower bound on written hot frames. Final verification still
+// checks exact content, counts and per-sensor order; file size is not an ACK.
+constexpr std::uint64_t kHotWindowFrames = 8192;
+constexpr std::uint64_t kHotBatchFrames = 128;
+
+std::uint64_t outstandingHotFrames(std::uint64_t sent, std::uint64_t fileBytes,
+                                   std::uint64_t otherFrames)
+{
+    const auto completeFrames = fileBytes / kFrameSize;
+    const auto observedHot = completeFrames > otherFrames ? completeFrames - otherFrames : 0;
+    return sent - std::min(sent, observedHot);
+}
+
+bool hotBatchAllowed(std::uint64_t sent, std::uint64_t fileBytes, std::uint64_t otherFrames)
+{
+    return outstandingHotFrames(sent, fileBytes, otherFrames) <= kHotWindowFrames - kHotBatchFrames;
+}
+
 void verifierSelfTest()
 {
     TemporaryDirectory directory("telemetry-multi-self-");
@@ -283,6 +304,20 @@ void verifierSelfTest()
     require(scanForFrame(path, good[2], offset), "completed probe was not found");
     require(offset == static_cast<std::streamoff>(3 * kFrameSize), "wrong final probe cursor");
     require(!scanForFrame(path, good[2], offset), "probe scanner revisited old bytes");
+    // Credit is granted only for complete frames beyond the non-hot allowance.
+    constexpr std::uint64_t other = 3166;
+    require(outstandingHotFrames(128, 0, other) == 128, "empty file credit");
+    require(outstandingHotFrames(128, other * kFrameSize + 31, other) == 128,
+            "partial frame granted credit");
+    require(hotBatchAllowed(kHotWindowFrames - kHotBatchFrames, 0, other),
+            "last batch should fit the window");
+    require(!hotBatchAllowed(kHotWindowFrames, 0, other), "full window granted credit");
+    require(!hotBatchAllowed(kHotWindowFrames, (other + 127) * kFrameSize + 31, other),
+            "incomplete batch credit");
+    require(hotBatchAllowed(kHotWindowFrames, (other + 128) * kFrameSize, other),
+            "written batch did not release credit");
+    require(outstandingHotFrames(128, (other + 256) * kFrameSize, other) == 0,
+            "outstanding counter underflow");
     std::cout << "multi-client C++20 verifier self-test: PASS\n";
 }
 
@@ -563,7 +598,14 @@ void runMode(const fs::path &binary, std::string_view mode)
         sendClient(reconnect.get(), {206, 10, Behavior::Fast});
         expected[206] = 10;
 
-        std::cout << "phase=hot_client_probe" << std::endl;
+        // Include the one probe frame before starting the sender. Counting
+        // all non-hot frames gives conservative credit throughout the test.
+        std::uint64_t otherFrames = 1;
+        for (const auto &[sensor, count] : expected) {
+            (void)sensor;
+            otherFrames += count;
+        }
+        std::cout << "phase=hot_client_probe hot_window_frames=" << kHotWindowFrames << std::endl;
         std::atomic<std::uint64_t> hotSent{0};
         std::exception_ptr hotError;
         std::jthread hot([&](std::stop_token stop) {
@@ -571,7 +613,16 @@ void runMode(const fs::path &binary, std::string_view mode)
                 auto sock = connectClient(port);
                 while (!stop.stop_requested()) {
                     const std::uint64_t base = hotSent.load(std::memory_order_relaxed);
-                    std::array<Frame, 128> frames{};
+                    std::error_code error;
+                    const auto fileBytes = fs::file_size(dataPath, error);
+                    if (error) {
+                        fail("hot sender cannot inspect output: " + error.message());
+                    }
+                    if (!hotBatchAllowed(base, fileBytes, otherFrames)) {
+                        std::this_thread::sleep_for(2ms);
+                        continue;
+                    }
+                    std::array<Frame, kHotBatchFrames> frames{};
                     for (std::size_t i = 0; i < frames.size(); ++i) {
                         frames[i] = record(301, base + i + 1);
                     }
@@ -615,8 +666,9 @@ void runMode(const fs::path &binary, std::string_view mode)
                    Clock::now() < progressDeadline) {
                 std::this_thread::sleep_for(10ms);
             }
-            require(hotSent.load(std::memory_order_acquire) >= progress + 256,
-                    "hot client stopped progressing");
+            const auto current = hotSent.load(std::memory_order_acquire);
+            require(current >= progress + 256, "hot client stopped progressing");
+            std::cout << "phase=hot_client_progress_complete hot_sent=" << current << std::endl;
         } catch (...) {
             hot.request_stop();
             hot.join();

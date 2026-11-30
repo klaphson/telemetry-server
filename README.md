@@ -214,6 +214,15 @@ including logs of expected failures. Do not use CTest flags that suppress
 test execution or output. A nonzero runner exit is a failure; inspect the
 diagnostic directory and fix the root cause before merging.
 
+The multi-client fairness test bounds the hot sender to 8192 outstanding
+frames (256 KiB) using conservative credit from observed complete file
+frames after subtracting all expected non-hot frames. It still sends while
+the probe is in flight, requires further hot-sender progress, and verifies
+every expected frame after graceful shutdown. This is a functional fairness
+test, not a saturation benchmark; unbounded offered load and prolonged
+backpressure belong in separate stress scenarios. Existing deadlines and
+production backpressure thresholds are unchanged.
+
 Run without a debugger or tracer: LSan is incompatible with ptrace. Tests
 that intentionally use SIGKILL or _exit cannot perform normal exit leak checks.
 File-size limits may truncate diagnostics, and failures before diagnostic
