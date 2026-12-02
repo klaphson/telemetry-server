@@ -712,6 +712,121 @@ void runMode(const fs::path &binary, std::string_view mode)
     }
 }
 
+// The server sends no application ACK. A bounded peer-close check confirms
+// that the connection was handled before opening the next one.
+void waitForPeerClose(int fd, bool allowReset)
+{
+    const timeval timeout{5, 0};
+    require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
+            systemError("setsockopt receive timeout"));
+    char byte{};
+    ssize_t count = 0;
+    do {
+        count = recv(fd, &byte, 1, 0);
+    } while (count < 0 && errno == EINTR);
+    const int error = errno;
+    if (count < 0 && !(allowReset && error == ECONNRESET)) {
+        fail(systemError("waiting for peer close"));
+    }
+    require(count == 0 || (count < 0 && allowReset && error == ECONNRESET),
+            "unexpected server response");
+}
+
+void finishClient(int fd)
+{
+    require(shutdown(fd, SHUT_WR) == 0, systemError("shutdown client"));
+    waitForPeerClose(fd, false);
+}
+
+void runProtocolMode(const fs::path &binary, std::string_view mode)
+{
+    TemporaryDirectory directory("telemetry-protocol-");
+    const auto logPath = directory.path() / "server.log";
+    const auto dataPath = directory.path() / "records.bin";
+    try {
+        const auto port = allocatePort();
+        ServerProcess server(binary, mode, port, dataPath, logPath);
+        server.waitReady();
+        std::map<std::uint32_t, std::uint64_t> expected;
+
+        std::cout << "phase=fragmented_frames" << std::endl;
+        for (std::size_t split = 1; split < kFrameSize; ++split) {
+            const auto sensor = static_cast<std::uint32_t>(400 + split);
+            const auto frame = record(sensor, 1);
+            auto sock = connectClient(port);
+            // These are write boundaries, not guaranteed recv boundaries.
+            sendAll(sock.get(), std::span{frame}.first(split));
+            sendAll(sock.get(), std::span{frame}.subspan(split));
+            finishClient(sock.get());
+            expected[sensor] = 1;
+        }
+
+        std::cout << "phase=malformed_headers" << std::endl;
+        for (std::size_t offset = 0; offset < 8; ++offset) {
+            const auto sensor = static_cast<std::uint32_t>(500 + offset);
+            std::array frames{record(sensor, 1), record(sensor, 2), record(sensor, 3)};
+            frames[1][offset] ^= std::byte{1};
+            auto sock = connectClient(port);
+            sendAll(sock.get(), std::as_bytes(std::span{frames}));
+            // Invalid input can cause a TCP reset if unread data remains.
+            waitForPeerClose(sock.get(), true);
+            expected[sensor] = 1;
+            require(server.running(), "malformed frame stopped server");
+        }
+
+        std::cout << "phase=truncated_eof" << std::endl;
+        constexpr std::array<std::size_t, 5> tails{1, 7, 8, 17, 31};
+        for (const auto tail : tails) {
+            const auto sensor = static_cast<std::uint32_t>(600 + tail);
+            auto sock = connectClient(port);
+            sendFrame(sock.get(), record(sensor, 1));
+            const auto incomplete = record(sensor, 2);
+            sendAll(sock.get(), std::span{incomplete}.first(tail));
+            finishClient(sock.get());
+            expected[sensor] = 1;
+        }
+
+        // Reconnect after all malformed streams and verify normal traffic.
+        std::cout << "phase=reconnect" << std::endl;
+        {
+            auto sock = connectClient(port);
+            const std::array frames{record(700, 1), record(700, 2)};
+            sendAll(sock.get(), std::as_bytes(std::span{frames}));
+            finishClient(sock.get());
+            expected[700] = frames.size();
+        }
+
+        std::uint64_t total = 0;
+        for (const auto &[sensor, count] : expected) {
+            (void)sensor;
+            total += count;
+        }
+        waitForFile(dataPath, total * kFrameSize, server);
+        server.stopGracefully();
+        const auto logs = logContents(logPath);
+        require(logs.find("protocol error: invalid magic") != std::string::npos,
+                "missing invalid magic diagnostic");
+        require(logs.find("protocol error: unsupported version") != std::string::npos,
+                "missing invalid version diagnostic");
+        require(logs.find("protocol error: invalid declared frame size") != std::string::npos,
+                "missing invalid length diagnostic");
+        require(logs.find("disconnected with partial frame:") != std::string::npos,
+                "missing truncated EOF diagnostic");
+        require(logs.find("[reader] EOF") != std::string::npos, "Reader did not log EOF");
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << logs << '\n';
+        }
+        const auto verified = verifyRecords(dataPath, expected);
+        std::cout << "protocol mode=" << mode << " frames=" << verified << " verified=PASS\n";
+    } catch (...) {
+        try {
+            std::cerr << "Protocol server log (" << mode << "):\n" << logContents(logPath) << '\n';
+        } catch (...) {
+        }
+        throw;
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -721,16 +836,21 @@ int main(int argc, char* argv[])
             verifierSelfTest();
             return 0;
         }
-        if (argc != 4 || std::string_view(argv[2]) != "--mode") {
-            std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER --mode "
-                         "process|thread]\n";
+        if (argc != 4 ||
+            (std::string_view(argv[2]) != "--mode" && std::string_view(argv[2]) != "--protocol")) {
+            std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
+                         "--mode|--protocol process|thread]\n";
             return 2;
         }
         const fs::path binary = fs::absolute(argv[1]);
         require(fs::is_regular_file(binary), "compiled Server binary not found");
         const std::string_view mode = argv[3];
         require(mode == "process" || mode == "thread", "invalid Reader mode");
-        runMode(binary, mode);
+        if (std::string_view(argv[2]) == "--protocol") {
+            runProtocolMode(binary, mode);
+        } else {
+            runMode(binary, mode);
+        }
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "multi-client C++20 integration test FAILED: " << error.what() << '\n';

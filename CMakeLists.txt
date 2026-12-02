@@ -138,6 +138,15 @@ if(BUILD_TESTING)
         telemetry_multi_client_thread
         PROPERTIES TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
 
+    # Small, bounded TCP protocol scenarios reuse the multi-client harness.
+    foreach(mode IN ITEMS process thread)
+        add_test(NAME telemetry_protocol_ingress_${mode}
+            COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                $<TARGET_FILE:telemetry-server> --protocol ${mode})
+        set_tests_properties(telemetry_protocol_ingress_${mode} PROPERTIES
+            TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
+    endforeach()
+
     if(TELEMETRY_BUILD_BENCHMARKS)
         add_test(NAME telemetry_cpp_cpu_profiler_selftest
             COMMAND $<TARGET_FILE:telemetry-profile-cpu> --self-test)
