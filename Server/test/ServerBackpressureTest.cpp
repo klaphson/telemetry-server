@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -624,6 +625,63 @@ TEST_CASE_METHOD(ServerTestAccess, "EOF discards every incomplete tail but prese
     expectNotifications(1);
     REQUIRE(readRing() == valid);
     REQUIRE(acceptedFrames() == frameSize);
+}
+
+TEST_CASE_METHOD(ServerTestAccess, "seeded stream fuzz preserves valid prefix",
+                 "[protocol_ingress][fuzz]")
+{
+    constexpr std::uint64_t seed = 20261202;
+    std::mt19937_64 random(seed);
+    std::uint64_t accepted = 0;
+    std::uint64_t errors = 0;
+    for (std::size_t iteration = 0; iteration < 96; ++iteration) {
+        CAPTURE(seed, iteration);
+        DescriptorPair peer;
+        const int fd = attachClient(peer);
+        const auto goodCount = static_cast<std::size_t>(random() % 8);
+        std::string expected;
+        for (std::size_t index = 0; index < goodCount; ++index) {
+            expected += frameBytes(random());
+        }
+        auto stream = expected;
+        const auto scenario = iteration % 3;
+        if (scenario == 1) {
+            auto bad = frameBytes(random());
+            const auto index = static_cast<std::size_t>(random() % 8);
+            bad[index] =
+                static_cast<char>(static_cast<unsigned char>(bad[index]) ^ (1U << (random() % 8)));
+            stream += bad + frameBytes(random());
+        } else if (scenario == 2) {
+            stream += frameBytes(random()).substr(0, 1 + static_cast<std::size_t>(random() % 31));
+        }
+
+        // Every handler call sees at most 32 newly delivered bytes, so it
+        // cannot complete more than one frame. Stop writing on rejection.
+        std::size_t offset = 0;
+        while (offset < stream.size() && hasClient(fd)) {
+            const auto count =
+                std::min(stream.size() - offset, 1 + static_cast<std::size_t>(random() % 32));
+            send(peer.fds[1], stream.substr(offset, count));
+            REQUIRE(event(fd, EPOLLIN));
+            offset += count;
+        }
+        if (scenario == 1) {
+            REQUIRE_FALSE(hasClient(fd));
+            ++errors;
+        } else {
+            REQUIRE(hasClient(fd));
+            REQUIRE(shutdown(peer.fds[1], SHUT_WR) == 0);
+            REQUIRE(event(fd, EPOLLIN | EPOLLRDHUP));
+            REQUIRE_FALSE(hasClient(fd));
+        }
+        accepted += goodCount;
+        REQUIRE(hasClient());
+        REQUIRE_FALSE(paused);
+        REQUIRE(acceptedFrames() == accepted);
+        REQUIRE(protocolErrors() == errors);
+        expectNotifications(static_cast<eventfd_t>(goodCount));
+        REQUIRE(readRing() == expected);
+    }
 }
 
 TEST_CASE_METHOD(ServerTestAccess, "eventfd failures propagate from IPC handling", "[backpressure]")

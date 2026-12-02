@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(TELEMETRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(TELEMETRY_BUILD_LIBFUZZER "Build the optional Clang coverage-guided codec fuzzer" OFF)
 option(TELEMETRY_BUILD_BENCHMARKS "Build load generator" OFF)
 option(TELEMETRY_PROFILE_CPU "Keep debug symbols and frame pointers in optimized builds for perf" OFF)
 

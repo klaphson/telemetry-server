@@ -1,5 +1,6 @@
 build
 build-sanitized
+build-fuzz
 .git
 .idea
 .vscode
