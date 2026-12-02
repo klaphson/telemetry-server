@@ -210,7 +210,47 @@ bash tests/run_sanitizers.sh build-sanitized -R 'ServerBackpressureTest\.(all tw
 ```
 
 These tests do not change production protocol validation, buffer limits or
-backpressure. Sustained saturation and fuzzing are separate later scenarios.
+backpressure. Sustained saturation is a separate later scenario.
+
+### Fuzz testing (Stage 29.3)
+
+The seeded C++20 codec harness generates arbitrary lengths (0–128), valid
+headers with random payload bits, targeted corruptions of each header field,
+mixed errors and unaligned inputs. An independent wire-format oracle checks
+error priority, field values (including floating-point bits), and exact
+encode/decode round trips. Two CTest seeds run 4096 cases each; a failure
+prints the seed, iteration, input alignment and hexadecimal bytes.
+The Server socketpair fixture also runs 96 seeded streams with randomized
+fragment sizes, valid prefixes, invalid headers and incomplete EOF tails,
+checking exact IPC bytes, counters, notifications and client isolation.
+
+```bash
+make fuzz-test
+# Longer deterministic campaign, with the same instrumented codec:
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    ./build-sanitized/Protocol/test/telemetry-codec-fuzz-test 12345 100000
+```
+
+For coverage-guided fuzzing, install Clang with libFuzzer and use the optional
+separate build. It instruments the production codec source as well as the
+shared oracle; it does not require Catch2 or alter the normal GCC build.
+
+```bash
+make fuzz-build
+mkdir -p build-fuzz/corpus build-fuzz/artifacts
+printf 'TLRY\000\001\000\040' > build-fuzz/corpus/valid
+dd if=/dev/zero bs=24 count=1 status=none >> build-fuzz/corpus/valid
+./build-fuzz/Protocol/telemetry-codec-libfuzzer build-fuzz/corpus \
+    -max_len=128 -max_total_time=60 -seed=12345 \
+    -artifact_prefix=build-fuzz/artifacts/
+```
+
+Replay an actual saved failing input by passing its path instead of a corpus
+directory. Preserve the artifact and add a regression test before fixing
+the defect. The seeded campaigns are reproducible; libFuzzer's time-bounded
+campaigns and evolving corpus are not guaranteed identical across runs.
+No finite campaign proves absence of bugs, and codec coverage does not
+exercise TCP scheduling, storage, or whole-server resource exhaustion.
 
 ### Sanitizer test suite (Stage 29)
 

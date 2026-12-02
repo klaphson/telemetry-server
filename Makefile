@@ -1,4 +1,4 @@
-.PHONY: configure build run run-service test sanitizer-build sanitizer-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format hooks clean docker-build docker-shell docker-run
+.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format hooks clean docker-build docker-shell docker-run
 
 format:
 	pre-commit run --all-files
@@ -29,6 +29,14 @@ sanitizer-build:
 
 sanitizer-test: sanitizer-build
 	bash tests/run_sanitizers.sh build-sanitized
+
+fuzz-test: sanitizer-build
+	bash tests/run_sanitizers.sh build-sanitized -R '(^telemetry_codec_fuzz_|seeded stream fuzz)'
+
+# Optional separate Clang build; no Catch2 download or normal build changes.
+fuzz-build:
+	cmake -S . -B build-fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF -DTELEMETRY_BUILD_LIBFUZZER=ON
+	cmake --build build-fuzz --target telemetry-codec-libfuzzer
 
 benchmark-build:
 	cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DTELEMETRY_BUILD_BENCHMARKS=ON
