@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -111,6 +114,41 @@ struct ServerTestAccess {
     {
         return server.m_clients.contains(clientFd);
     }
+    int attachClient(DescriptorPair &peer)
+    {
+        const int fd = peer.fds[0];
+        REQUIRE(server.addEpollFd(epoll.fd, fd, EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP));
+        REQUIRE(server.m_clients.emplace(fd, Server::ClientState{}).second);
+        peer.fds[0] = -1; // Server owns the descriptor after registration.
+        return fd;
+    }
+
+    bool hasClient(int fd) const
+    {
+        return server.m_clients.contains(fd);
+    }
+
+    std::uint64_t protocolErrors() const
+    {
+        return server.m_protocolErrors;
+    }
+
+    std::uint64_t acceptedFrames() const
+    {
+        return server.m_acceptedFrames;
+    }
+
+    void expectNotifications(eventfd_t expected)
+    {
+        eventfd_t value{};
+        if (expected != 0) {
+            REQUIRE(eventfd_read(dataReady.fd, &value) == 0);
+            REQUIRE(value == expected);
+        }
+        REQUIRE(eventfd_read(dataReady.fd, &value) == -1);
+        REQUIRE(errno == EAGAIN);
+    }
+
     std::string pendingInput() const
     {
         const auto &input = server.m_clients.at(clientFd).inputBuffer;
@@ -462,6 +500,130 @@ TEST_CASE_METHOD(ServerTestAccess, "valid frames notify before a later protocol 
     REQUIRE(eventfd_read(dataReady.fd, &notifications) == 0);
     REQUIRE(notifications == 1);
     REQUIRE(readRing() == valid);
+}
+
+// Unlike TCP send boundaries, these separate handler calls deliberately
+// force the decoder to see a partial frame before the remaining bytes arrive.
+TEST_CASE_METHOD(ServerTestAccess, "all two-part frame splits preserve exact bytes",
+                 "[protocol_ingress]")
+{
+    for (std::size_t split = 1; split < frameSize; ++split) {
+        CAPTURE(split);
+        const auto frame = frameBytes(split);
+        send(client.fds[1], frame.substr(0, split));
+        REQUIRE(event(clientFd, EPOLLIN));
+        REQUIRE(hasClient());
+        REQUIRE(pendingInput() == frame.substr(0, split));
+        REQUIRE(ring.empty());
+        expectNotifications(0);
+
+        send(client.fds[1], frame.substr(split));
+        REQUIRE(event(clientFd, EPOLLIN));
+        REQUIRE(pendingInput().empty());
+        expectNotifications(1);
+        REQUIRE(readRing() == frame);
+        REQUIRE(acceptedFrames() == split);
+        REQUIRE(protocolErrors() == 0);
+    }
+}
+
+TEST_CASE_METHOD(ServerTestAccess, "bytewise input completes exactly one frame",
+                 "[protocol_ingress]")
+{
+    const auto frame = frameBytes(71);
+    for (std::size_t index = 0; index < frame.size(); ++index) {
+        CAPTURE(index);
+        send(client.fds[1], frame.substr(index, 1));
+        REQUIRE(event(clientFd, EPOLLIN));
+        REQUIRE(hasClient());
+        if (index + 1 < frame.size()) {
+            REQUIRE(pendingInput() == frame.substr(0, index + 1));
+            REQUIRE(ring.empty());
+            expectNotifications(0);
+        }
+    }
+    REQUIRE(pendingInput().empty());
+    expectNotifications(1);
+    REQUIRE(readRing() == frame);
+    REQUIRE(acceptedFrames() == 1);
+    REQUIRE(protocolErrors() == 0);
+}
+
+TEST_CASE_METHOD(ServerTestAccess, "malformed headers reject only the offending stream",
+                 "[protocol_ingress]")
+{
+    std::uint64_t errors = 0;
+    std::uint64_t accepted = 0;
+    // Flip each header byte independently. Exercise invalid-first, valid
+    // prefix plus invalid suffix, and an invalid frame split across events.
+    for (std::size_t offset = 0; offset < 8; ++offset) {
+        for (int scenario = 0; scenario < 3; ++scenario) {
+            CAPTURE(offset, scenario);
+            DescriptorPair peer;
+            const int fd = attachClient(peer);
+            const auto prefix = frameBytes(81);
+            auto bad = frameBytes(82);
+            bad[offset] = static_cast<char>(static_cast<unsigned char>(bad[offset]) ^ 1U);
+            const auto suffix = frameBytes(83);
+
+            if (scenario == 2) {
+                send(peer.fds[1], prefix + bad.substr(0, frameSize - 1));
+                REQUIRE(event(fd, EPOLLIN));
+                REQUIRE(hasClient(fd));
+                REQUIRE(protocolErrors() == errors);
+                REQUIRE(ring.pendingBytes() == frameSize);
+                expectNotifications(1);
+                send(peer.fds[1], bad.substr(frameSize - 1) + suffix);
+            } else {
+                send(peer.fds[1], (scenario == 0 ? std::string{} : prefix) + bad + suffix);
+            }
+            REQUIRE(event(fd, EPOLLIN));
+            REQUIRE_FALSE(hasClient(fd));
+            REQUIRE(hasClient());
+            REQUIRE_FALSE(paused);
+            REQUIRE(protocolErrors() == ++errors);
+            expectNotifications(scenario == 1 ? 1 : 0);
+            REQUIRE(readRing() == (scenario == 0 ? std::string{} : prefix));
+            if (scenario != 0) {
+                ++accepted;
+            }
+            REQUIRE(acceptedFrames() == accepted);
+
+            // An independent existing client must remain usable.
+            send(client.fds[1], suffix);
+            REQUIRE(event(clientFd, EPOLLIN));
+            expectNotifications(1);
+            REQUIRE(readRing() == suffix);
+            REQUIRE(acceptedFrames() == ++accepted);
+        }
+    }
+}
+
+TEST_CASE_METHOD(ServerTestAccess, "EOF discards every incomplete tail but preserves the prefix",
+                 "[protocol_ingress]")
+{
+    for (std::size_t tail = 1; tail < frameSize; ++tail) {
+        CAPTURE(tail);
+        DescriptorPair peer;
+        const int fd = attachClient(peer);
+        const auto prefix = frameBytes(tail);
+        send(peer.fds[1], prefix + frameBytes(91).substr(0, tail));
+        REQUIRE(shutdown(peer.fds[1], SHUT_WR) == 0);
+        REQUIRE(event(fd, EPOLLIN | EPOLLRDHUP));
+        REQUIRE_FALSE(hasClient(fd));
+        REQUIRE(hasClient());
+        expectNotifications(1);
+        REQUIRE(readRing() == prefix);
+        REQUIRE(acceptedFrames() == tail);
+        // Current policy logs truncated EOF separately from protocol errors.
+        REQUIRE(protocolErrors() == 0);
+    }
+    const auto valid = frameBytes(92);
+    send(client.fds[1], valid);
+    REQUIRE(event(clientFd, EPOLLIN));
+    expectNotifications(1);
+    REQUIRE(readRing() == valid);
+    REQUIRE(acceptedFrames() == frameSize);
 }
 
 TEST_CASE_METHOD(ServerTestAccess, "eventfd failures propagate from IPC handling", "[backpressure]")

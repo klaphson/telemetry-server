@@ -186,6 +186,32 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ```
 
+### Malformed frames and stream fragmentation (Stage 29.2)
+
+The Server socketpair tests exercise every two-part split (1–31 bytes),
+bytewise delivery, each corrupted header byte, valid-prefix preservation,
+rejection of a valid suffix after a malformed frame, and every incomplete
+EOF tail. Each invalid stream is isolated from an independent valid client.
+They check exact IPC bytes, eventfd notifications, accepted frames and
+protocol error counters. Truncated EOF is logged separately by current policy.
+
+The TCP integration scenarios run with both Reader modes using the same
+C++20 harness, covering all two-part write splits, all eight header-byte
+mutations, representative incomplete EOF tails, reconnection, exact file
+contents and graceful shutdown. A TCP write boundary is not a recv boundary;
+the deterministic socketpair handler tests establish the actual split coverage.
+A peer close is not an application ACK or a durability guarantee.
+
+```bash
+make test
+ctest --test-dir build -R 'ServerBackpressureTest\.(all two-part|bytewise|malformed headers|EOF discards)|^telemetry_protocol_ingress_' --output-on-failure
+make sanitizer-build
+bash tests/run_sanitizers.sh build-sanitized -R 'ServerBackpressureTest\.(all two-part|bytewise|malformed headers|EOF discards)|^telemetry_protocol_ingress_'
+```
+
+These tests do not change production protocol validation, buffer limits or
+backpressure. Sustained saturation and fuzzing are separate later scenarios.
+
 ### Sanitizer test suite (Stage 29)
 
 Run AddressSanitizer (ASan), LeakSanitizer (LSan) and
