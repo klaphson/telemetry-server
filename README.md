@@ -272,8 +272,10 @@ watermarks or existing test deadlines change.
   stopped state, send 98304 frames (3 MiB), observe ingress pause, queue
   a probe connection, resume Reader and observe ingress resume. Require
   exact final data including the probe. Failure cleanup kills the owned
-  process group, including a stopped Reader. Thread-mode fault injection
-  cannot use SIGSTOP on just the Reader.
+  process group, including a stopped Reader. Linux parent-death signals
+  protect the Server and process-mode Reader if the harness itself is killed
+  before cleanup. Thread-mode fault injection cannot use SIGSTOP on just
+  the Reader.
 
 ```bash
 make stress-test
@@ -292,7 +294,9 @@ TELEMETRY_ENABLE_STRESS_TESTS enabled; run the strict runner with
 instrumented or emulated environments may exceed it. Do not silently relax
 the checks or infer a production defect from a timing failure alone.
 Normal make test and make sanitizer-test leave the long cases disabled
-unless explicitly configured otherwise. These scenarios do not exercise
+unless explicitly configured otherwise. The shared multi-client harness uses
+a one-shot launch latch so a failed thread constructor releases already
+created workers without sending an incomplete scenario. These scenarios do not exercise
 rotation or prove a hard bound on latency, memory growth or starvation.
 
 ### Sanitizer test suite (Stage 29)

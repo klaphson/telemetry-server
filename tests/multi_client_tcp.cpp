@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -14,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <barrier>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <latch>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -425,20 +426,33 @@ void sendConcurrent(std::uint16_t port, const std::vector<ClientSpec> &specs)
     for (std::size_t i = 0; i < specs.size(); ++i) {
         connections.emplace_back(connectClient(port));
     }
-    std::barrier gate(static_cast<std::ptrdiff_t>(specs.size()));
+    // A one-shot launch gate cannot strand already-created workers if a
+    // later thread constructor throws. Publish launch before opening it.
+    std::latch gate(1);
+    bool launch = false;
     std::vector<std::exception_ptr> errors(specs.size());
     std::vector<std::jthread> workers;
     workers.reserve(specs.size());
-    for (std::size_t index = 0; index < specs.size(); ++index) {
-        workers.emplace_back([&, index] {
-            gate.arrive_and_wait();
-            try {
-                sendClient(connections[index].get(), specs[index]);
-            } catch (...) {
-                errors[index] = std::current_exception();
-            }
-        });
+    try {
+        for (std::size_t index = 0; index < specs.size(); ++index) {
+            workers.emplace_back([&, index] {
+                gate.wait();
+                if (!launch) {
+                    return;
+                }
+                try {
+                    sendClient(connections[index].get(), specs[index]);
+                } catch (...) {
+                    errors[index] = std::current_exception();
+                }
+            });
+        }
+    } catch (...) {
+        gate.count_down();
+        throw;
     }
+    launch = true;
+    gate.count_down();
     for (auto &worker : workers) {
         worker.join();
     }
@@ -469,10 +483,17 @@ class ServerProcess
         const std::string argStats = std::to_string(statsIntervalMs);
         const std::string executable = binary.string();
         Descriptor log(openLog(logPath));
+        const pid_t expectedParent = getpid();
         const pid_t pid = fork();
         require(pid >= 0, systemError("fork"));
         if (pid == 0) {
-            (void)setsid();
+            // CTest may kill this harness before its destructor runs.
+            // Production main already protects the process-mode Reader
+            // with its own parent-death signal.
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1 || getppid() != expectedParent ||
+                setsid() == -1) {
+                _exit(127);
+            }
             if (dup2(log.get(), STDOUT_FILENO) < 0 || dup2(log.get(), STDERR_FILENO) < 0) {
                 _exit(127);
             }
