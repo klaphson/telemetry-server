@@ -294,9 +294,13 @@ TELEMETRY_ENABLE_STRESS_TESTS enabled; run the strict runner with
 instrumented or emulated environments may exceed it. Do not silently relax
 the checks or infer a production defect from a timing failure alone.
 Normal make test and make sanitizer-test leave the long cases disabled
+<<<<<<< HEAD
 unless explicitly configured otherwise. The shared multi-client harness uses
 a one-shot launch latch so a failed thread constructor releases already
 created workers without sending an incomplete scenario. These scenarios do not exercise
+=======
+unless explicitly configured otherwise. These scenarios do not exercise
+>>>>>>> ec2e4ae (test(resilience): add opt-in stress and soak scenarios)
 rotation or prove a hard bound on latency, memory growth or starvation.
 
 ### Sanitizer test suite (Stage 29)
