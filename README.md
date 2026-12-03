@@ -252,6 +252,49 @@ campaigns and evolving corpus are not guaranteed identical across runs.
 No finite campaign proves absence of bugs, and codec coverage does not
 exercise TCP scheduling, storage, or whole-server resource exhaustion.
 
+### Stress and soak testing (Stage 29.4)
+
+Opt-in long tests use the existing native C++20 harness, fresh temporary
+files, production Server/Reader and 1-second metrics. No production code,
+watermarks or existing test deadlines change.
+
+- Finite burst (both Reader modes): 131072 hot frames plus a one-frame TCP
+  probe, without the functional test's file-credit window. Report probe
+  connection/send/close time and whether the hot sender was active before
+  and after the probe. Require exact final file contents and graceful exit.
+  Overlap is diagnostic, not proof of fairness under indefinite saturation;
+  TCP peer close is not storage acknowledgement.
+- Soak (both modes): 16 epochs, each at least one second, four concurrent
+  clients of 4096 frames each. Drain to the expected file size every epoch,
+  reconnect and sample /proc RSS and descriptor counts. Verify all frames
+  at the end. Resource samples are observational, not leak assertions.
+- Forced backpressure (process only): stop the test-owned Reader, confirm
+  stopped state, send 98304 frames (3 MiB), observe ingress pause, queue
+  a probe connection, resume Reader and observe ingress resume. Require
+  exact final data including the probe. Failure cleanup kills the owned
+  process group, including a stopped Reader. Thread-mode fault injection
+  cannot use SIGSTOP on just the Reader.
+
+```bash
+make stress-test
+# Verbose metrics and resource samples:
+ctest --test-dir build-stress -L '^long$' -V
+# Longer soak (1..64 epochs, at most 32 MiB, below the 64 MiB segment limit):
+./build-stress/telemetry-multi-client-test ./build-stress/telemetry-server --soak process 64
+./build-stress/telemetry-multi-client-test ./build-stress/telemetry-server --soak thread 64
+```
+
+The separate Release build avoids interpreting sanitizer overhead as
+production throughput. For a separate sanitizer stress experiment configure
+a different Debug build with both TELEMETRY_ENABLE_SANITIZERS and
+TELEMETRY_ENABLE_STRESS_TESTS enabled; run the strict runner with
+-L '^long$'. Long CTest cases have a 240-second outer deadline; slower
+instrumented or emulated environments may exceed it. Do not silently relax
+the checks or infer a production defect from a timing failure alone.
+Normal make test and make sanitizer-test leave the long cases disabled
+unless explicitly configured otherwise. These scenarios do not exercise
+rotation or prove a hard bound on latency, memory growth or starvation.
+
 ### Sanitizer test suite (Stage 29)
 
 Run AddressSanitizer (ASan), LeakSanitizer (LSan) and

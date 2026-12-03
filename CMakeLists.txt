@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(TELEMETRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TELEMETRY_BUILD_LIBFUZZER "Build the optional Clang coverage-guided codec fuzzer" OFF)
+option(TELEMETRY_ENABLE_STRESS_TESTS "Register opt-in long stress and soak tests" OFF)
 option(TELEMETRY_BUILD_BENCHMARKS "Build load generator" OFF)
 option(TELEMETRY_PROFILE_CPU "Keep debug symbols and frame pointers in optimized builds for perf" OFF)
 
@@ -147,6 +148,23 @@ if(BUILD_TESTING)
         set_tests_properties(telemetry_protocol_ingress_${mode} PROPERTIES
             TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
+
+    if(TELEMETRY_ENABLE_STRESS_TESTS)
+        foreach(mode IN ITEMS process thread)
+            foreach(scenario IN ITEMS stress soak)
+                add_test(NAME telemetry_long_${scenario}_${mode}
+                    COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                        $<TARGET_FILE:telemetry-server> --${scenario} ${mode})
+                set_tests_properties(telemetry_long_${scenario}_${mode} PROPERTIES
+                    TIMEOUT 240 RESOURCE_LOCK telemetry_tcp_port LABELS long)
+            endforeach()
+        endforeach()
+        add_test(NAME telemetry_long_backpressure_process
+            COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                $<TARGET_FILE:telemetry-server> --backpressure process)
+        set_tests_properties(telemetry_long_backpressure_process PROPERTIES
+            TIMEOUT 240 RESOURCE_LOCK telemetry_tcp_port LABELS long)
+    endif()
 
     if(TELEMETRY_BUILD_BENCHMARKS)
         add_test(NAME telemetry_cpp_cpu_profiler_selftest

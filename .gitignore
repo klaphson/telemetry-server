@@ -3,6 +3,7 @@ build-bench/
 build-perf/
 build-sanitized/
 build-fuzz/
+build-stress/
 build-ipc-results/
 cmake-build-*/
 .vscode/

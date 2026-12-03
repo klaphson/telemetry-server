@@ -16,6 +16,7 @@
 #include <atomic>
 #include <barrier>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -458,12 +459,14 @@ class ServerProcess
 {
   public:
     ServerProcess(const fs::path &binary, std::string_view mode, std::uint16_t port,
-                  const fs::path &data, const fs::path &logPath)
+                  const fs::path &data, const fs::path &logPath,
+                  std::uint32_t statsIntervalMs = 0)
         : m_logPath(logPath)
     {
         const std::string argPort = std::to_string(port);
         const std::string argMode(mode);
         const std::string argData = data.string();
+        const std::string argStats = std::to_string(statsIntervalMs);
         const std::string executable = binary.string();
         Descriptor log(openLog(logPath));
         const pid_t pid = fork();
@@ -475,7 +478,7 @@ class ServerProcess
             }
             execl(executable.c_str(), executable.c_str(), "--reader-mode", argMode.c_str(),
                   "--port", argPort.c_str(), "--data-file", argData.c_str(), "--quiet",
-                  static_cast<char*>(nullptr));
+                  "--stats-interval-ms", argStats.c_str(), static_cast<char*>(nullptr));
             _exit(127);
         }
         m_pid = pid;
@@ -499,6 +502,11 @@ class ServerProcess
     }
     ServerProcess(const ServerProcess &) = delete;
     ServerProcess &operator=(const ServerProcess &) = delete;
+    [[nodiscard]] pid_t pid() const noexcept
+    {
+        return m_pid;
+    }
+
     [[nodiscard]] bool running()
     {
         if (m_reaped) {
@@ -558,9 +566,10 @@ class ServerProcess
     fs::path m_logPath;
 };
 
-void waitForFile(const fs::path &path, std::uint64_t expectedBytes, ServerProcess &server)
+void waitForFile(const fs::path &path, std::uint64_t expectedBytes, ServerProcess &server,
+                 std::chrono::seconds timeout = 12s)
 {
-    const auto deadline = Clock::now() + 12s;
+    const auto deadline = Clock::now() + timeout;
     while (Clock::now() < deadline) {
         require(server.running(), "server exited before persistence completed");
         std::error_code error;
@@ -569,7 +578,10 @@ void waitForFile(const fs::path &path, std::uint64_t expectedBytes, ServerProces
         }
         std::this_thread::sleep_for(20ms);
     }
-    fail("timed out waiting for all persisted bytes");
+    std::error_code error;
+    const auto actual = fs::file_size(path, error);
+    fail("timed out waiting for all persisted bytes: expected=" + std::to_string(expectedBytes) +
+         " actual=" + (error ? "unavailable (" + error.message() + ")" : std::to_string(actual)));
 }
 
 void runMode(const fs::path &binary, std::string_view mode)
@@ -714,9 +726,9 @@ void runMode(const fs::path &binary, std::string_view mode)
 
 // The server sends no application ACK. A bounded peer-close check confirms
 // that the connection was handled before opening the next one.
-void waitForPeerClose(int fd, bool allowReset)
+void waitForPeerClose(int fd, bool allowReset, long timeoutSeconds = 5)
 {
-    const timeval timeout{5, 0};
+    const timeval timeout{timeoutSeconds, 0};
     require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0,
             systemError("setsockopt receive timeout"));
     char byte{};
@@ -732,10 +744,10 @@ void waitForPeerClose(int fd, bool allowReset)
             "unexpected server response");
 }
 
-void finishClient(int fd)
+void finishClient(int fd, long timeoutSeconds = 5)
 {
     require(shutdown(fd, SHUT_WR) == 0, systemError("shutdown client"));
-    waitForPeerClose(fd, false);
+    waitForPeerClose(fd, false, timeoutSeconds);
 }
 
 void runProtocolMode(const fs::path &binary, std::string_view mode)
@@ -827,6 +839,234 @@ void runProtocolMode(const fs::path &binary, std::string_view mode)
     }
 }
 
+// Long scenarios are opt-in. Keep every generated stream finite and below
+// the default 64 MiB segment limit so the existing exact verifier applies.
+constexpr unsigned kBurstFrames = 131072;
+constexpr unsigned kPauseFrames = 3 * 1024 * 1024 / kFrameSize;
+constexpr unsigned kSoakFramesPerClient = 4096;
+constexpr unsigned kSoakClients = 4;
+constexpr unsigned kMaxSoakRounds = 64;
+constexpr unsigned kDefaultSoakRounds = 16;
+
+pid_t readerPid(ServerProcess &server)
+{
+    const auto pid = std::to_string(server.pid());
+    std::ifstream input(fs::path("/proc") / pid / "task" / pid / "children");
+    pid_t child = 0;
+    require(static_cast<bool>(input >> child) && child > 0, "cannot locate Reader PID");
+    return child;
+}
+
+void waitForLog(ServerProcess &server, const fs::path &path, std::string_view marker,
+                std::chrono::seconds timeout)
+{
+    const auto deadline = Clock::now() + timeout;
+    while (Clock::now() < deadline) {
+        require(server.running(), "server exited before log marker");
+        if (logContents(path).find(marker) != std::string::npos) {
+            return;
+        }
+        std::this_thread::sleep_for(50ms);
+    }
+    fail("missing log marker: " + std::string(marker));
+}
+
+// Report observations, not strict resource ceilings. Allocator caches and
+// transient descriptor activity make individual RSS/FD samples noisy.
+void reportResources(pid_t pid, std::string_view role, unsigned round)
+{
+    const auto proc = fs::path("/proc") / std::to_string(pid);
+    std::ifstream status(proc / "status");
+    std::string line;
+    std::string rss = "unavailable";
+    while (std::getline(status, line)) {
+        if (line.starts_with("VmRSS:")) {
+            rss = line.substr(6);
+            break;
+        }
+    }
+    std::error_code error;
+    std::size_t count = 0;
+    for (fs::directory_iterator it(proc / "fd", error), end; !error && it != end;
+         it.increment(error)) {
+        ++count;
+    }
+    std::cout << "resources round=" << round << " role=" << role << " pid=" << pid
+              << " rss=" << rss << " fds="
+              << (error ? "unavailable" : std::to_string(count)) << std::endl;
+}
+
+void verifyLongRun(ServerProcess &server, const fs::path &dataPath, const fs::path &logPath,
+                   const std::map<std::uint32_t, std::uint64_t> &expected,
+                   std::string_view scenario, std::string_view mode)
+{
+    std::uint64_t total = 0;
+    for (const auto &[sensor, count] : expected) {
+        (void)sensor;
+        total += count;
+    }
+    waitForFile(dataPath, total * kFrameSize, server, 60s);
+    server.stopGracefully();
+    const auto logs = logContents(logPath);
+    require(logs.find("[reader] EOF") != std::string::npos, "Reader did not log EOF");
+    const auto verified = verifyRecords(dataPath, expected);
+    std::cout << logs << '\n';
+    std::cout << "scenario=" << scenario << " mode=" << mode << " frames=" << verified
+              << " verified=PASS\n";
+}
+
+void runLongMode(const fs::path &binary, std::string_view mode, std::string_view scenario,
+                 unsigned rounds)
+{
+    TemporaryDirectory directory("telemetry-stress-");
+    const auto logPath = directory.path() / "server.log";
+    const auto dataPath = directory.path() / "records.bin";
+    try {
+        const auto port = allocatePort();
+        ServerProcess server(binary, mode, port, dataPath, logPath, 1000);
+        server.waitReady();
+        const auto reader = mode == "process" ? readerPid(server) : server.pid();
+        std::map<std::uint32_t, std::uint64_t> expected;
+        if (scenario == "--stress") {
+            std::cout << "phase=finite_burst frames=" << kBurstFrames << std::endl;
+            std::atomic<bool> started{false};
+            std::atomic<bool> finished{false};
+            std::exception_ptr senderError;
+            std::jthread sender([&](std::stop_token stop) {
+                try {
+                    auto sock = connectClient(port);
+                    std::array<Frame, 128> batch{};
+                    for (unsigned first = 0; first < kBurstFrames; first += 128) {
+                        if (stop.stop_requested()) {
+                            break;
+                        }
+                        for (std::size_t index = 0; index < batch.size(); ++index) {
+                            batch[index] = record(801, first + index + 1);
+                        }
+                        sendAll(sock.get(), std::as_bytes(std::span{batch}));
+                        started.store(true, std::memory_order_release);
+                    }
+                    // Measure overlap with the actual sending phase, not
+                    // the later wait for the connection to close.
+                    finished.store(true, std::memory_order_release);
+                    finishClient(sock.get(), 60);
+                } catch (...) {
+                    senderError = std::current_exception();
+                    finished.store(true, std::memory_order_release);
+                }
+            });
+            const auto deadline = Clock::now() + 10s;
+            while (!started.load(std::memory_order_acquire) &&
+                   !finished.load(std::memory_order_acquire) && Clock::now() < deadline) {
+                require(server.running(), "server exited during burst startup");
+                std::this_thread::sleep_for(1ms);
+            }
+            require(started.load(std::memory_order_acquire), "burst sender did not start");
+            const auto begin = Clock::now();
+            const bool activeBefore = !finished.load(std::memory_order_acquire);
+            {
+                auto probe = connectClient(port);
+                sendFrame(probe.get(), record(802, 1));
+                finishClient(probe.get(), 60);
+            }
+            const bool activeAfter = !finished.load(std::memory_order_acquire);
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - begin).count();
+            std::cout << "probe_close_ms=" << elapsed << " hot_active_before=" << activeBefore
+                      << " hot_active_after=" << activeAfter << std::endl;
+            sender.join();
+            if (senderError) {
+                std::rethrow_exception(senderError);
+            }
+            expected[801] = kBurstFrames;
+            expected[802] = 1;
+            // Do not turn a finite burst into a claim of starvation freedom:
+            // a fast sender may finish before the probe is handled.
+        } else if (scenario == "--backpressure") {
+            require(mode == "process", "forced backpressure requires process Reader");
+            std::cout << "phase=force_high_watermark frames=" << kPauseFrames << std::endl;
+            require(kill(reader, SIGSTOP) == 0, systemError("stop Reader"));
+            // No client data has been sent yet. Observe the actual stopped state
+            // before filling the queue; kill(SIGSTOP) alone is asynchronous.
+            const auto stopDeadline = Clock::now() + 10s;
+            bool stopped = false;
+            while (Clock::now() < stopDeadline && !stopped) {
+                require(server.running(), "server exited while stopping Reader");
+                std::ifstream status(fs::path("/proc") / std::to_string(reader) / "status");
+                std::string line;
+                while (std::getline(status, line)) {
+                    if (line.starts_with("State:")) {
+                        stopped = line.find("T (stopped)") != std::string::npos;
+                        break;
+                    }
+                }
+                if (!stopped) {
+                    std::this_thread::sleep_for(20ms);
+                }
+            }
+            require(stopped, "Reader did not enter stopped state");
+            auto hot = connectClient(port);
+            sendClient(hot.get(), {803, kPauseFrames, Behavior::Fast});
+            waitForLog(server, logPath, "[server] ingress paused", 60s);
+            // The listener is paused, but TCP can queue a new connection.
+            auto probe = connectClient(port);
+            sendFrame(probe.get(), record(804, 1));
+            require(kill(reader, SIGCONT) == 0, systemError("resume Reader"));
+            waitForLog(server, logPath, "[server] ingress resumed", 60s);
+            finishClient(hot.get(), 60);
+            finishClient(probe.get(), 60);
+            expected[803] = kPauseFrames;
+            expected[804] = 1;
+        } else {
+            reportResources(server.pid(), "server", 0);
+            if (mode == "process") {
+                reportResources(reader, "reader", 0);
+            }
+            for (unsigned round = 1; round <= rounds; ++round) {
+                const auto begin = Clock::now();
+                std::vector<ClientSpec> clients;
+                for (unsigned index = 0; index < kSoakClients; ++index) {
+                    const auto sensor = 1000U + (round - 1) * kSoakClients + index;
+                    clients.push_back({sensor, kSoakFramesPerClient, Behavior::Fast});
+                    expected[sensor] = kSoakFramesPerClient;
+                }
+                sendConcurrent(port, clients);
+                const auto total = static_cast<std::uint64_t>(round) * kSoakClients *
+                                   kSoakFramesPerClient;
+                waitForFile(dataPath, total * kFrameSize, server, 60s);
+                std::cout << "soak round=" << round << '/' << rounds << " frames=" << total
+                          << " file_bytes=" << total * kFrameSize << std::endl;
+                reportResources(server.pid(), "server", round);
+                if (mode == "process") {
+                    reportResources(reader, "reader", round);
+                }
+                // A minimum one-second epoch makes the default soak last at
+                // least 16 seconds, without unbounded traffic or file growth.
+                std::this_thread::sleep_until(begin + 1s);
+            }
+        }
+        verifyLongRun(server, dataPath, logPath, expected, scenario.substr(2), mode);
+    } catch (...) {
+        // ServerProcess's existing destructor kills the process group on
+        // failure, including a stopped Reader.
+        try {
+            std::cerr << "Stress server log (" << mode << "):\n" << logContents(logPath) << '\n';
+        } catch (...) {
+        }
+        throw;
+    }
+}
+
+unsigned parseRounds(std::string_view input)
+{
+    unsigned rounds = 0;
+    const auto result = std::from_chars(input.data(), input.data() + input.size(), rounds);
+    require(result.ec == std::errc{} && result.ptr == input.data() + input.size() &&
+                rounds >= 1 && rounds <= kMaxSoakRounds,
+            "soak rounds must be in 1..64");
+    return rounds;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -836,20 +1076,26 @@ int main(int argc, char* argv[])
             verifierSelfTest();
             return 0;
         }
-        if (argc != 4 ||
-            (std::string_view(argv[2]) != "--mode" && std::string_view(argv[2]) != "--protocol")) {
+        const auto scenario = argc >= 3 ? std::string_view(argv[2]) : std::string_view{};
+        if ((argc != 4 && !(argc == 5 && scenario == "--soak")) ||
+            (scenario != "--mode" && scenario != "--protocol" && scenario != "--stress" &&
+             scenario != "--soak" && scenario != "--backpressure")) {
             std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
-                         "--mode|--protocol process|thread]\n";
+                         "--mode|--protocol|--stress|--soak|--backpressure process|thread "
+                         "[SOAK_ROUNDS]]\n";
             return 2;
         }
         const fs::path binary = fs::absolute(argv[1]);
         require(fs::is_regular_file(binary), "compiled Server binary not found");
         const std::string_view mode = argv[3];
         require(mode == "process" || mode == "thread", "invalid Reader mode");
-        if (std::string_view(argv[2]) == "--protocol") {
+        if (scenario == "--protocol") {
             runProtocolMode(binary, mode);
-        } else {
+        } else if (scenario == "--mode") {
             runMode(binary, mode);
+        } else {
+            const unsigned rounds = argc == 5 ? parseRounds(argv[4]) : kDefaultSoakRounds;
+            runLongMode(binary, mode, scenario, rounds);
         }
         return 0;
     } catch (const std::exception &error) {
