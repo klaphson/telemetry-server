@@ -149,6 +149,19 @@ if(BUILD_TESTING)
             TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
 
+    foreach(mode IN ITEMS process thread)
+        add_test(NAME telemetry_crash_restart_${mode}
+            COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                $<TARGET_FILE:telemetry-server> --crash-restart ${mode})
+        set_tests_properties(telemetry_crash_restart_${mode} PROPERTIES
+            TIMEOUT 120 RESOURCE_LOCK telemetry_tcp_port)
+    endforeach()
+    add_test(NAME telemetry_crash_restart_reader
+        COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+            $<TARGET_FILE:telemetry-server> --reader-crash-restart process)
+    set_tests_properties(telemetry_crash_restart_reader PROPERTIES
+        TIMEOUT 120 RESOURCE_LOCK telemetry_tcp_port)
+
     if(TELEMETRY_ENABLE_STRESS_TESTS)
         foreach(mode IN ITEMS process thread)
             foreach(scenario IN ITEMS stress soak)

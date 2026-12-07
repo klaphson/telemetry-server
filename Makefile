@@ -1,4 +1,4 @@
-.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format hooks clean docker-build docker-shell docker-run
+.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test crash-restart-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format hooks clean docker-build docker-shell docker-run
 
 format:
 	pre-commit run --all-files
@@ -43,7 +43,10 @@ stress-build:
 	cmake --build build-stress --target telemetry-server telemetry-multi-client-test
 
 stress-test: stress-build
-	ctest --test-dir build-stress -L '^long$' --no-tests=error --output-on-failure
+	ctest --test-dir build-stress -L '^long$$' --no-tests=error --output-on-failure
+
+crash-restart-test: build
+	ctest --test-dir build -R '^telemetry_crash_restart_' --no-tests=error --output-on-failure
 
 benchmark-build:
 	cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DTELEMETRY_BUILD_BENCHMARKS=ON

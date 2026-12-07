@@ -297,6 +297,39 @@ Normal make test and make sanitizer-test leave the long cases disabled
 unless explicitly configured otherwise. These scenarios do not exercise
 rotation or prove a hard bound on latency, memory growth or starvation.
 
+### Crash and restart under load (Stage 29.5)
+
+Three bounded CTest scenarios reuse the native TCP harness:
+Server SIGKILL in process and thread modes, and Reader SIGKILL in process mode.
+Each starts with 2048 frames and observes successful synchronization of
+64 KiB, then submits 4096 more frames on an open connection. Process-mode
+tests stop the Reader before the new frames, observe the accepted count
+and check that the file is unchanged: queued IPC data is deliberately lost.
+Thread mode submits another 128 frames and an incomplete TCP tail before
+killing the process; the surviving complete hot prefix is timing-dependent.
+
+After checking the expected exit, the harness validates every byte of the
+crash image. It adopts and reaps the orphan process Reader after Server
+death. If the crash image is aligned, the harness explicitly adds a synthetic
+17-byte partial tail while offline; SIGKILL alone need not cause a torn write.
+The restarted Server uses the same port and data file, truncates the tail,
+preserves the complete prefix and accepts 1024 new frames. Final graceful
+shutdown, exact records and a successful sync metric for new bytes are checked.
+
+```bash
+make crash-restart-test
+ctest --test-dir build -R '^telemetry_crash_restart_' -V
+make sanitizer-build
+bash tests/run_sanitizers.sh build-sanitized -R '^telemetry_crash_restart_'
+```
+
+All signals target only test-owned processes. The tests use fresh temporary
+files and the normal 64 MiB segment limit with a test-specific 64 KiB sync
+threshold. They do not model power loss, prove durable delivery of accepted
+TCP/IPC frames, or implement automatic retries or exactly-once delivery.
+Intentional SIGKILL skips normal leak checks for the killed process.
+No existing test timeouts or production defaults change.
+
 ### Sanitizer test suite (Stage 29)
 
 Run AddressSanitizer (ASan), LeakSanitizer (LSan) and
