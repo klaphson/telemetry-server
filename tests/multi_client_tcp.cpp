@@ -473,13 +473,15 @@ class ServerProcess
 {
   public:
     ServerProcess(const fs::path &binary, std::string_view mode, std::uint16_t port,
-                  const fs::path &data, const fs::path &logPath, std::uint32_t statsIntervalMs = 0)
+                  const fs::path &data, const fs::path &logPath, std::uint32_t statsIntervalMs = 0,
+                  std::uint64_t syncBytes = 1024 * 1024)
         : m_logPath(logPath)
     {
         const std::string argPort = std::to_string(port);
         const std::string argMode(mode);
         const std::string argData = data.string();
         const std::string argStats = std::to_string(statsIntervalMs);
+        const std::string argSync = std::to_string(syncBytes);
         const std::string executable = binary.string();
         Descriptor log(openLog(logPath));
         const pid_t expectedParent = getpid();
@@ -498,7 +500,8 @@ class ServerProcess
             }
             execl(executable.c_str(), executable.c_str(), "--reader-mode", argMode.c_str(),
                   "--port", argPort.c_str(), "--data-file", argData.c_str(), "--quiet",
-                  "--stats-interval-ms", argStats.c_str(), static_cast<char*>(nullptr));
+                  "--stats-interval-ms", argStats.c_str(), "--sync-bytes", argSync.c_str(),
+                  static_cast<char*>(nullptr));
             _exit(127);
         }
         m_pid = pid;
@@ -558,6 +561,22 @@ class ServerProcess
         }
         fail("server startup timeout");
     }
+    int waitExit(std::chrono::seconds timeout)
+    {
+        const auto deadline = Clock::now() + timeout;
+        while (running() && Clock::now() < deadline) {
+            std::this_thread::sleep_for(20ms);
+        }
+        require(!running(), "server did not exit after fault injection");
+        return m_status;
+    }
+
+    // Only after checking the expected exit and any adopted Reader.
+    void acceptCrashCleanup() noexcept
+    {
+        m_cleanShutdown = true;
+    }
+
     void stopGracefully()
     {
         require(running(), "server exited before graceful shutdown");
@@ -1076,6 +1095,260 @@ void runLongMode(const fs::path &binary, std::string_view mode, std::string_view
     }
 }
 
+// Read complete metric lines only. A metric is an observation of successful
+// operations in one run, not a TCP acknowledgement or power-loss guarantee.
+bool metricEquals(std::string_view logs, std::string_view tag, std::string_view key,
+                  std::uint64_t expected)
+{
+    while (!logs.empty()) {
+        const auto newline = logs.find('\n');
+        if (newline == std::string_view::npos) {
+            break;
+        }
+        const auto line = logs.substr(0, newline);
+        logs.remove_prefix(newline + 1);
+        if (!line.starts_with(tag)) {
+            continue;
+        }
+        const std::string field = " " + std::string(key) + "=";
+        const auto position = line.find(field);
+        if (position == std::string_view::npos) {
+            continue;
+        }
+        const auto value = line.substr(position + field.size());
+        const auto end = value.find(' ');
+        const auto number = value.substr(0, end);
+        std::uint64_t parsed = 0;
+        const auto result = std::from_chars(number.data(), number.data() + number.size(), parsed);
+        if (result.ec == std::errc{} && result.ptr == number.data() + number.size() &&
+            parsed == expected) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void waitForMetric(ServerProcess &server, const fs::path &log, std::string_view tag,
+                   std::string_view key, std::uint64_t value)
+{
+    const auto deadline = Clock::now() + 30s;
+    while (Clock::now() < deadline) {
+        require(server.running(), "server exited before expected metric");
+        if (metricEquals(logContents(log), tag, key, value)) {
+            return;
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    fail("missing metric " + std::string(key) + "=" + std::to_string(value));
+}
+
+void stopReaderForCrash(ServerProcess &server, pid_t reader)
+{
+    require(kill(reader, SIGSTOP) == 0, systemError("stop crash-test Reader"));
+    const auto deadline = Clock::now() + 10s;
+    while (Clock::now() < deadline) {
+        require(server.running(), "server exited while stopping Reader");
+        std::ifstream status(fs::path("/proc") / std::to_string(reader) / "status");
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.starts_with("State:") && line.find("T (stopped)") != std::string::npos) {
+                return;
+            }
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    fail("Reader did not enter stopped state before crash");
+}
+
+void reapCrashedReader(pid_t reader)
+{
+    const auto deadline = Clock::now() + 10s;
+    while (Clock::now() < deadline) {
+        int status = 0;
+        const auto result = waitpid(reader, &status, WNOHANG);
+        if (result == reader) {
+            require(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+                    "orphan Reader did not terminate by SIGKILL");
+            return;
+        }
+        if (result < 0 && errno != EINTR) {
+            fail(systemError("waitpid adopted Reader"));
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    fail("orphan Reader did not terminate after Server crash");
+}
+
+constexpr unsigned kCrashBaseline = 2048;
+constexpr unsigned kCrashQueued = 4096;
+constexpr unsigned kCrashExtra = 128;
+constexpr unsigned kRestartFrames = 1024;
+constexpr std::uint64_t kCrashSyncBytes = kCrashBaseline * kFrameSize;
+
+// Verify every complete byte of the crash image before restarting. The
+// baseline was synced; the following stream may have a shorter prefix.
+// A final incomplete frame, if present, must match the next sent frame.
+std::size_t verifyCrashImage(std::span<const char> image, unsigned maxHotFrames)
+{
+    const auto baselineBytes = kCrashBaseline * kFrameSize;
+    require(image.size() >= baselineBytes, "synced baseline was lost");
+    require(image.size() <= baselineBytes + maxHotFrames * kFrameSize,
+            "crash image contains unexpected extra bytes");
+    for (std::size_t offset = 0; offset < image.size(); offset += kFrameSize) {
+        const auto index = offset / kFrameSize;
+        const auto frame = index < kCrashBaseline
+                               ? record(901, index + 1)
+                               : record(902, index - kCrashBaseline + 1);
+        const auto count = std::min(kFrameSize, image.size() - offset);
+        if (std::memcmp(image.data() + offset, frame.data(), count) != 0) {
+            fail("crash image mismatch at byte " + std::to_string(offset));
+        }
+    }
+    return (image.size() - baselineBytes) / kFrameSize;
+}
+
+void runCrashRestart(const fs::path &binary, std::string_view mode, bool killReader)
+{
+    require(!killReader || mode == "process", "Reader-only crash requires process mode");
+    // Adopt a process-mode Reader after killing its parent, so the test
+    // can confirm its exit and reap it instead of relying on container PID 1.
+    require(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, systemError("set child subreaper"));
+    TemporaryDirectory directory("telemetry-crash-restart-");
+    const auto dataPath = directory.path() / "records.bin";
+    const auto crashLog = directory.path() / "before-crash.log";
+    const auto restartLog = directory.path() / "after-restart.log";
+    std::size_t survivingHot = 0;
+    std::vector<char> image;
+    const auto port = allocatePort();
+    try {
+        {
+            ServerProcess server(binary, mode, port, dataPath, crashLog, 100, kCrashSyncBytes);
+            server.waitReady();
+            const auto reader = mode == "process" ? readerPid(server) : server.pid();
+            {
+                auto baseline = connectClient(port);
+                sendClient(baseline.get(), {901, kCrashBaseline, Behavior::Fast});
+                finishClient(baseline.get(), 30);
+            }
+            waitForMetric(server, crashLog, "[reader-metrics]", "synced_bytes_total",
+                          kCrashSyncBytes);
+            require(verifyRecords(dataPath, {{901, kCrashBaseline}}) == kCrashBaseline,
+                    "baseline verification failed");
+            std::cout << "phase=baseline_synced bytes=" << kCrashSyncBytes << std::endl;
+
+            if (mode == "process") {
+                stopReaderForCrash(server, reader);
+            }
+            auto hot = connectClient(port);
+            sendClient(hot.get(), {902, kCrashQueued, Behavior::Fast});
+            waitForMetric(server, crashLog, "[metrics]", "accepted_total",
+                          kCrashBaseline + kCrashQueued);
+            if (mode == "process") {
+                require(fs::file_size(dataPath) == kCrashSyncBytes,
+                        "stopped Reader unexpectedly wrote queued frames");
+            } else {
+                // Keep the connection open and submit another batch plus an
+                // incomplete frame just before killing the entire process.
+                std::array<Frame, kCrashExtra> extra{};
+                for (std::size_t index = 0; index < extra.size(); ++index) {
+                    extra[index] = record(902, kCrashQueued + index + 1);
+                }
+                sendAll(hot.get(), std::as_bytes(std::span{extra}));
+                const auto tail = record(902, kCrashQueued + kCrashExtra + 1);
+                sendAll(hot.get(), std::span{tail}.first(17));
+            }
+
+            std::cout << "phase=inject_crash mode=" << mode
+                      << " target=" << (killReader ? "reader" : "server") << std::endl;
+            require(kill(killReader ? reader : server.pid(), SIGKILL) == 0,
+                    systemError("inject SIGKILL"));
+            const auto status = server.waitExit(15s);
+            if (killReader) {
+                require(WIFEXITED(status) && WEXITSTATUS(status) != EXIT_SUCCESS,
+                        "Server did not report Reader crash as failure");
+                require(logContents(crashLog).find("[main] reader terminated by signal=") !=
+                            std::string::npos,
+                        "Reader crash not reported");
+            } else {
+                require(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+                        "Server did not die by SIGKILL");
+                if (mode == "process") {
+                    reapCrashedReader(reader);
+                }
+            }
+            server.acceptCrashCleanup();
+        }
+
+        image = readFile(dataPath);
+        const auto maxHot = kCrashQueued + (mode == "thread" ? kCrashExtra : 0U);
+        survivingHot = verifyCrashImage(image, maxHot);
+        if (mode == "process") {
+            require(image.size() == kCrashSyncBytes, "queued IPC survived stopped Reader crash");
+        }
+        std::cout << "crash_image_bytes=" << image.size() << " hot_survived=" << survivingHot
+                  << " hot_not_in_complete_image=" << maxHot - survivingHot
+                  << " partial_tail_bytes=" << image.size() % kFrameSize << std::endl;
+
+        // A natural short write is not guaranteed by SIGKILL. If the file
+        // is aligned, explicitly inject a synthetic torn tail while offline.
+        const auto completeBytes = image.size() - image.size() % kFrameSize;
+        if (image.size() == completeBytes) {
+            const auto tail = record(902, survivingHot + 1);
+            std::ofstream output(dataPath, std::ios::binary | std::ios::app);
+            require(static_cast<bool>(output), "cannot open synthetic tail");
+            output.write(reinterpret_cast<const char*>(tail.data()), 17);
+            output.close();
+            require(static_cast<bool>(output), "cannot inject synthetic tail");
+            require(fs::file_size(dataPath) == completeBytes + 17, "wrong synthetic tail size");
+            std::cout << "phase=synthetic_partial_tail bytes=17" << std::endl;
+        }
+        image.resize(completeBytes);
+
+        {
+            // Reuse the same port and file; the old instance must be gone.
+            ServerProcess server(binary, mode, port, dataPath, restartLog, 100, kCrashSyncBytes);
+            server.waitReady();
+            require(fs::file_size(dataPath) == completeBytes, "restart did not truncate tail");
+            require(readFile(dataPath) == image, "restart modified complete crash prefix");
+            require(logContents(restartLog).find("[storage] truncating partial tail:") !=
+                        std::string::npos,
+                    "missing tail recovery diagnostic");
+            std::cout << "phase=restart_recovered bytes=" << completeBytes << std::endl;
+            auto next = connectClient(port);
+            sendClient(next.get(), {903, kRestartFrames, Behavior::Fast});
+            finishClient(next.get(), 30);
+            waitForFile(dataPath, completeBytes + kRestartFrames * kFrameSize, server, 30s);
+            server.stopGracefully();
+        }
+        std::map<std::uint32_t, std::uint64_t> expected{{901, kCrashBaseline}, {903, kRestartFrames}};
+        if (survivingHot != 0) {
+            expected[902] = survivingHot;
+        }
+        const auto verified = verifyRecords(dataPath, expected);
+        const auto finalImage = readFile(dataPath);
+        require(std::equal(image.begin(), image.end(), finalImage.begin()),
+                "restart did not preserve the exact crash prefix");
+        const auto logs = logContents(restartLog);
+        require(logs.find("[reader] EOF") != std::string::npos, "restarted Reader did not log EOF");
+        require(metricEquals(logs, "[reader-metrics]", "synced_bytes_total",
+                             kRestartFrames * kFrameSize),
+                "restart did not report final sync of new records");
+        std::cout << logContents(crashLog) << '\n' << logs << '\n';
+        std::cout << "crash_restart mode=" << mode << " target=" << (killReader ? "reader" : "server")
+                  << " frames=" << verified << " verified=PASS\n";
+    } catch (...) {
+        for (const auto &path : {crashLog, restartLog}) {
+            if (fs::exists(path)) {
+                try {
+                    std::cerr << path << ":\n" << logContents(path) << '\n';
+                } catch (...) {
+                }
+            }
+        }
+        throw;
+    }
+}
+
 unsigned parseRounds(std::string_view input)
 {
     unsigned rounds = 0;
@@ -1098,9 +1371,11 @@ int main(int argc, char* argv[])
         const auto scenario = argc >= 3 ? std::string_view(argv[2]) : std::string_view{};
         if ((argc != 4 && !(argc == 5 && scenario == "--soak")) ||
             (scenario != "--mode" && scenario != "--protocol" && scenario != "--stress" &&
-             scenario != "--soak" && scenario != "--backpressure")) {
+             scenario != "--soak" && scenario != "--backpressure" &&
+             scenario != "--crash-restart" && scenario != "--reader-crash-restart")) {
             std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
-                         "--mode|--protocol|--stress|--soak|--backpressure process|thread "
+                         "--mode|--protocol|--stress|--soak|--backpressure|--crash-restart|"
+                         "--reader-crash-restart process|thread "
                          "[SOAK_ROUNDS]]\n";
             return 2;
         }
@@ -1112,6 +1387,8 @@ int main(int argc, char* argv[])
             runProtocolMode(binary, mode);
         } else if (scenario == "--mode") {
             runMode(binary, mode);
+        } else if (scenario == "--crash-restart" || scenario == "--reader-crash-restart") {
+            runCrashRestart(binary, mode, scenario == "--reader-crash-restart");
         } else {
             const unsigned rounds = argc == 5 ? parseRounds(argv[4]) : kDefaultSoakRounds;
             runLongMode(binary, mode, scenario, rounds);
