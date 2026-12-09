@@ -330,6 +330,35 @@ TCP/IPC frames, or implement automatic retries or exactly-once delivery.
 Intentional SIGKILL skips normal leak checks for the killed process.
 No existing test timeouts or production defaults change.
 
+### Continuous integration (Stage 30.1)
+
+The [CI workflow](.github/workflows/ci.yml) runs on pushes, pull requests
+targeting main, and manual dispatch. Ubuntu 24.04 matches the development
+image's distribution. The independent clang-format 18 job checks tracked
+C/C++ files without rewriting them; two GCC Debug jobs run CTest with
+sanitizers OFF and ON, including Catch2, the Python benchmark-harness tests,
+process/TCP tests, seeded fuzzing and crash recovery. Benchmark tools are
+built so their CPU-profiler self-test is registered, not to measure speed.
+
+```bash
+make format-check
+make test
+make sanitizer-test
+```
+
+CI uses fresh build directories, limits parallel compilation to two jobs
+and runs CTest serially. The sanitizer job uses the strict existing runner.
+A dedicated 512 KiB tmpfs on the ephemeral hosted runner makes genuine
+ENOSPC mandatory; only mount/unmount use sudo, not project test binaries.
+The runner fails if mounting, testing or cleanup fails. Test and sanitizer
+logs are uploaded even on failure and retained for seven days.
+The manual workflow option run_stress enables the five Release long tests.
+LibFuzzer campaigns, profiling measurements and static analysis are not
+part of this workflow. CI does not configure branch protection; after
+a successful first run, required checks can be configured in GitHub settings.
+Push and PR events can both run for the same branch; superseded runs of
+the same event/ref are cancelled.
+
 ### Sanitizer test suite (Stage 29)
 
 Run AddressSanitizer (ASan), LeakSanitizer (LSan) and

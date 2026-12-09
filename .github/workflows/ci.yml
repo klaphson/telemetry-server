@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_stress:
+        description: Run optional Release stress and soak tests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: clang-format 18
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install formatter
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-18
+      - name: Check tracked C and C++ files without modifying them
+        run: make format-check
+
+  tests:
+    name: GCC ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: Debug
+            sanitizers: 'OFF'
+          - variant: ASan-UBSan
+            sanitizers: 'ON'
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+          g++ --version
+          cmake --version
+          python3 --version
+      - name: Configure
+        run: >-
+          cmake -S . -B build-ci -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBUILD_TESTING=ON
+          -DTELEMETRY_BUILD_BENCHMARKS=ON
+          -DTELEMETRY_ENABLE_STRESS_TESTS=OFF
+          -DTELEMETRY_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+      - name: Build
+        run: cmake --build build-ci
+      - name: Run CTest including Python and process tests
+        env:
+          CI_SANITIZERS: ${{ matrix.sanitizers }}
+        run: bash tests/run_ci_tests.sh build-ci
+      - name: Preserve test and sanitizer logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-logs-${{ matrix.variant }}
+          path: |
+            build-ci/Testing/Temporary/
+            build-ci/sanitizer-logs.*/
+            build-ci/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 7
+
+  stress:
+    name: Optional Release stress and soak
+    if: github.event_name == 'workflow_dispatch' && inputs.run_stress
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Build and run long tests
+        run: |
+          make stress-build
+          ctest --test-dir build-stress -L '^long$' --no-tests=error -V
+      - name: Preserve stress logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stress-logs
+          path: build-stress/Testing/Temporary/
+          if-no-files-found: warn
+          retention-days: 7

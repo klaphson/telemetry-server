@@ -1,7 +1,10 @@
-.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test crash-restart-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format hooks clean docker-build docker-shell docker-run
+.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test crash-restart-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format format-check hooks clean docker-build docker-shell docker-run
 
 format:
 	pre-commit run --all-files
+
+format-check:
+	bash tests/check_format.sh
 
 hooks:
 	pre-commit install
