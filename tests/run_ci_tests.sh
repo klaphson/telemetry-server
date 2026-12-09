@@ -3,13 +3,13 @@ set -euo pipefail
 
 # Intended for a fresh GitHub-hosted Linux runner. Tests remain unprivileged;
 # only creation/removal of a dedicated, bounded tmpfs uses sudo.
-if [[ $# != 1 || ( "$CI_SANITIZERS" != ON && "$CI_SANITIZERS" != OFF ) ]]; then
+if [[ $# != 1 || ( "${CI_SANITIZERS:-}" != ON && "${CI_SANITIZERS:-}" != OFF ) ]]; then
     echo "Usage: CI_SANITIZERS=ON|OFF $0 BUILD_DIR" >&2
     exit 2
 fi
 build_dir=$(cd -- "$1" && pwd -P)
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
-mount_dir=$(mktemp -d "$RUNNER_TEMP/telemetry-enospc.XXXXXX")
+mount_dir=$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP must name the hosted runner temporary directory}/telemetry-enospc.XXXXXX")
 mounted=0
 cleanup() {
     local status=$?
@@ -26,17 +26,16 @@ sudo mount -t tmpfs -o "size=512k,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nod
 mounted=1
 export TELEMETRY_ENOSPC_DIR="$mount_dir"
 
-# Keep the CTest result and diagnostics intact. No tests or skipped tests
-# are errors in CI; the dedicated tmpfs makes real ENOSPC mandatory here.
+# CTest can return zero for SKIP_RETURN_CODE, and LastTest.log may even
+# describe a skipped test as passed. Use the machine-readable JUnit result.
+mkdir -p "$build_dir/Testing/Temporary"
+report="$build_dir/Testing/Temporary/ci-junit.xml"
+rm -f -- "$report"
 if [[ "$CI_SANITIZERS" == ON ]]; then
-    bash "$script_dir/run_sanitizers.sh" "$build_dir" -j 1
+    bash "$script_dir/run_sanitizers.sh" "$build_dir" -j 1 --output-junit "$report"
 else
-    ctest --test-dir "$build_dir" --no-tests=error --output-on-failure -j 1
+    ctest --test-dir "$build_dir" --no-tests=error --output-on-failure -j 1 \
+        --output-junit "$report"
 fi
 
-last_log="$build_dir/Testing/Temporary/LastTest.log"
-if ! grep -Fq 'scenario=enospc surviving_frames=' "$last_log" ||
-    grep -Eq '^Test (Skipped|Not Run)\.' "$last_log"; then
-    echo "CI requires real ENOSPC coverage and no skipped tests" >&2
-    exit 1
-fi
+python3 "$script_dir/check_ci_report.py" "$report"
