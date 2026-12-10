@@ -354,6 +354,56 @@ a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.
 
+### Static analysis (Stage 30.2)
+
+Clang-tidy 18 uses a separate CMake Debug configuration with Clang 18,
+tests disabled, benchmark tools enabled, and an exported compilation database.
+The Python driver analyzes tracked non-test C/C++ translation units,
+excluding directories named test or tests at any depth. Catch2 is not
+downloaded for this configuration. Benchmark tools remain in scope.
+Every non-test source must have a compile command. Tracked non-test
+headers remain eligible for diagnostics when included (directly or
+transitively) by an analyzed source. No standalone header translation
+units are generated. Function definitions in included headers can be
+analyzed, subject to the enabled checks, preprocessing and template
+instantiation. Headers included only by excluded tests or not included
+at all are not covered; standalone header self-sufficiency is not checked.
+
+```bash
+# Rebuild the development image to install the new tools, or on Ubuntu 24.04:
+sudo apt-get install clang-18 clang-tidy-18 python3
+make tidy
+```
+
+The initial policy enables the Clang static analyzer plus targeted
+use-after-move and dangling-handle checks. Findings from these checks are
+errors; no automatic fixes, global suppressions or naming/style rules
+are enabled. The analyzer does not execute the program and cannot prove
+freedom from races, deadlocks or protocol/storage failures. Runtime tests,
+sanitizers and clang-format remain independent checks.
+
+Planned checks (not enabled yet; introduce in small batches after reviewing
+diagnostics and adding appropriate regression tests):
+
+| Stage | Candidate checks | Purpose |
+| --- | --- | --- |
+| 31 — Security | `bugprone-posix-return`, `bugprone-unused-return-value`, `cppcoreguidelines-narrowing-conversions` | POSIX return conventions, ignored errors (configure checked functions), narrowing conversions |
+| 31 — Security | `bugprone-sizeof-expression`, `bugprone-suspicious-memset-usage`, `bugprone-undefined-memory-manipulation` | Buffer sizes and unsafe memory operations |
+| 32 — Service maintenance | `bugprone-exception-escape`, `bugprone-unused-raii`, `concurrency-mt-unsafe` | Exception boundaries, resource lifetimes, unsafe library calls |
+| 33 — Architecture | `misc-include-cleaner`, `misc-header-include-cycle`, `misc-definitions-in-headers`, `modernize-use-override` | Include hygiene, cycles, header definitions and virtual interfaces |
+| 34 — Release review | `performance-unnecessary-value-param`, `performance-unnecessary-copy-initialization`, `performance-for-range-copy` | Candidate copies to review against measurements before changing behavior |
+
+Review these checks with Clang 18; report-only trials before making a new
+check mandatory. Do not blanket-enable groups or apply automatic fixes.
+Intentional POSIX casts, wire-format conversions and RAII must be reviewed
+in context. Performance changes require measurements. Keep runtime tests
+and format checks on tests; exclusion applies only to static analysis.
+
+The CI job uses the same Make target, analyzes non-test sources serially
+and saves its log for seven days. It does not replace existing Debug, Release,
+sanitizer, fuzz, packaging or scheduled stress jobs. Branch-protection
+settings must still be configured separately if required.
+
 ### Sanitizer test suite (Stage 29)
 
 Run AddressSanitizer (ASan), LeakSanitizer (LSan) and

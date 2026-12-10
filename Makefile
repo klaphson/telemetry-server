@@ -1,10 +1,16 @@
-.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test crash-restart-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format format-check hooks clean docker-build docker-shell docker-run
+.PHONY: configure build run run-service test sanitizer-build sanitizer-test fuzz-test fuzz-build stress-build stress-test crash-restart-test benchmark-build benchmark benchmark-matrix benchmark-test benchmark-ipc multi-client-test monitoring-test process-failure-test profile-syscalls profile-cpu-build profile-cpu profile-cpu-check profile-cpu-test format format-check tidy-configure tidy hooks clean docker-build docker-shell docker-run
 
 format:
 	pre-commit run --all-files
 
 format-check:
 	bash tests/check_format.sh
+
+tidy-configure:
+	cmake -S . -B build-tidy -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTING=OFF -DTELEMETRY_BUILD_BENCHMARKS=ON -DTELEMETRY_BUILD_LIBFUZZER=OFF
+
+tidy: tidy-configure
+	python3 tests/run_clang_tidy.py build-tidy
 
 hooks:
 	pre-commit install

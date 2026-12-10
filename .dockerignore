@@ -2,6 +2,7 @@ build
 build-sanitized
 build-fuzz
 build-stress
+build-tidy
 .git
 .idea
 .vscode
