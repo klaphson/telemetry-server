@@ -78,15 +78,9 @@ contains both reader termination and a shutdown request, reader failure takes
 precedence. `main()` reaps the reader with `waitpid()` after the server returns
 and reports a nonzero exit code or terminating signal.
 
-Child-state notifications can merge. The server currently checks only the
-delivered notification, so a stop followed by reader death before the server
-handles `SIGCHLD` can leave it waiting with a zombie reader. It does not query
-the child's actual exit state while running.
-
-If the parent dies before closing the producer, the close flag remains unset
-and an idle reader receives no wake-up. The reader inherits blocked `SIGINT` and
-`SIGTERM` signals and can remain blocked on the data-ready eventfd, without
-performing its final sync.
+Child-state notifications can merge. On each `SIGCHLD`, the server also checks
+whether the Reader has exited without reaping it; `main()` retains responsibility
+for collecting the child. In process mode the Reader is killed if its parent dies.
 
 `main()` configures stdout for line buffering before `fork()`, including when
 output is redirected to a file. Buffering individual `<<` insertions until a
@@ -333,10 +327,9 @@ No existing test timeouts or production defaults change.
 ### Continuous integration (Stage 30.1)
 
 The [CI workflow](.github/workflows/ci.yml) runs on pushes, pull requests
-targeting main, and manual dispatch. Ubuntu 24.04 matches the development
+targeting main, nightly, and on manual dispatch. Ubuntu 24.04 matches the development
 image's distribution. The independent clang-format 18 job checks tracked
-C/C++ files without rewriting them; two GCC Debug jobs run CTest with
-sanitizers OFF and ON, including Catch2, the Python benchmark-harness tests,
+C/C++ files without rewriting them; GCC Debug, Release, and ASan/UBSan jobs run CTest, including Catch2, the Python benchmark-harness tests,
 process/TCP tests, seeded fuzzing and crash recovery. Benchmark tools are
 built so their CPU-profiler self-test is registered, not to measure speed.
 
@@ -352,9 +345,11 @@ A dedicated 512 KiB tmpfs on the ephemeral hosted runner makes genuine
 ENOSPC mandatory; only mount/unmount use sudo, not project test binaries.
 The runner fails if mounting, testing or cleanup fails. Test and sanitizer
 logs are uploaded even on failure and retained for seven days.
-The manual workflow option run_stress enables the five Release long tests.
-LibFuzzer campaigns, profiling measurements and static analysis are not
-part of this workflow. CI does not configure branch protection; after
+The five Release long tests run nightly and can also be started with the
+manual workflow option run_stress. A bounded Clang libFuzzer campaign runs
+on each workflow, ThreadSanitizer checks threaded TCP integration, and CI
+builds the development image and validates the systemd unit. Profiling measurements and static analysis are not part of this
+workflow. CI does not configure branch protection; after
 a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.

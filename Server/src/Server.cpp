@@ -9,6 +9,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -658,7 +659,22 @@ bool Server::handleSignalFd(int signalFd, pid_t readerPid, SignalState &signalSt
 
             if (info.ssi_signo == static_cast<std::uint32_t>(SIGCHLD)) {
 
-                // Child-state notifications can merge; only the delivered state is checked.
+                // SIGCHLD notifications can coalesce. Inspect the reader's actual
+                // exit state without reaping it; main owns the final waitpid.
+                if (readerPid > 0) {
+                    siginfo_t childInfo{};
+                    int result;
+                    do {
+                        result = waitid(P_PID, static_cast<id_t>(readerPid), &childInfo,
+                                        WEXITED | WNOHANG | WNOWAIT);
+                    } while (result == -1 && errno == EINTR);
+                    if (result == 0 && childInfo.si_pid == readerPid) {
+                        signalState.readerTerminated = true;
+                    } else if (result == -1 && errno != ECHILD) {
+                        perror("waitid(reader)");
+                        return false;
+                    }
+                }
                 if (info.ssi_pid != static_cast<std::uint32_t>(readerPid)) {
 
                     continue;

@@ -9,6 +9,7 @@ REQUIRED = {
     "telemetry_storage_recovery_enospc",
     "telemetry_benchmark_harness",
     "telemetry_cpp_cpu_profiler_selftest",
+    "telemetry_process_failure_coalesced-reader-exit",
     "telemetry_process_smoke",
     "telemetry_threaded_smoke",
     "telemetry_crash_restart_process",

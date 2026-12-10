@@ -385,6 +385,40 @@ void runFailureCase(const fs::path &binary, std::string_view scenario)
             require(logContents(log).find("[main] reader terminated by signal=") !=
                         std::string::npos,
                     "Reader termination was not reported");
+        } else if (scenario == "coalesced-reader-exit") {
+            const pid_t child = readerPid(process.pid());
+            // Stop the server so both child state changes precede signal handling.
+            process.sendSignal(SIGSTOP);
+            int stoppedStatus = 0;
+            require(waitpid(process.pid(), &stoppedStatus, WUNTRACED) == process.pid() &&
+                        WIFSTOPPED(stoppedStatus),
+                    "Server did not stop");
+            require(kill(child, SIGSTOP) == 0, "cannot stop Reader");
+            const auto deadline = Clock::now() + 4s;
+            bool stopped = false;
+            while (Clock::now() < deadline) {
+                std::ifstream status(fs::path("/proc") / std::to_string(child) / "status");
+                std::string line;
+                while (std::getline(status, line)) {
+                    if (line.rfind("State:", 0) == 0 && line.find('T') != std::string::npos) {
+                        stopped = true;
+                    }
+                }
+                if (stopped)
+                    break;
+                std::this_thread::sleep_for(10ms);
+            }
+            require(stopped, "Reader did not stop");
+            require(kill(child, SIGKILL) == 0, "cannot kill stopped Reader");
+            const auto exitDeadline = Clock::now() + 4s;
+            while (!readerStopped(child) && Clock::now() < exitDeadline) {
+                std::this_thread::sleep_for(10ms);
+            }
+            require(readerStopped(child), "Reader did not terminate");
+            process.sendSignal(SIGCONT);
+            const int status = process.waitExit(6s);
+            require(WIFEXITED(status) && WEXITSTATUS(status) != EXIT_SUCCESS,
+                    "Server did not detect the coalesced Reader exit");
         } else if (scenario == "parent-killed") {
             const pid_t child = readerPid(process.pid());
             process.sendSignal(SIGKILL);
@@ -450,7 +484,7 @@ int main(int argc, char* argv[])
     try {
         if (argc != 4 || std::string_view(argv[2]) != "--scenario") {
             std::cerr << "Usage: telemetry-process-failure-test SERVER --scenario "
-                         "reader-killed|parent-killed|stopped-reader-timeout|"
+                         "reader-killed|coalesced-reader-exit|parent-killed|stopped-reader-timeout|"
                          "graceful-process|graceful-thread\n";
             return 2;
         }

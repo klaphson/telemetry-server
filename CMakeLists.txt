@@ -88,7 +88,7 @@ if(BUILD_TESTING)
     target_link_libraries(telemetry-process-failure-test PRIVATE
         Protocol telemetry_build_options Threads::Threads)
     foreach(failure_case IN ITEMS
-            reader-killed parent-killed stopped-reader-timeout
+            reader-killed coalesced-reader-exit parent-killed stopped-reader-timeout
             graceful-process graceful-thread)
         add_test(NAME telemetry_process_failure_${failure_case}
             COMMAND $<TARGET_FILE:telemetry-process-failure-test>
