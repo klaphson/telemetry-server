@@ -1,0 +1,5 @@
+# Start with correctness checks, not naming or mechanical modernization.
+Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle'
+WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle'
+SystemHeaders: false
+FormatStyle: none
