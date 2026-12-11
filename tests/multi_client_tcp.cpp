@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -474,7 +475,8 @@ class ServerProcess
   public:
     ServerProcess(const fs::path &binary, std::string_view mode, std::uint16_t port,
                   const fs::path &data, const fs::path &logPath, std::uint32_t statsIntervalMs = 0,
-                  std::uint64_t syncBytes = 1024 * 1024)
+                  std::uint64_t syncBytes = 1024 * 1024, unsigned maxClients = 256,
+                  rlim_t fdLimit = 0)
         : m_logPath(logPath)
     {
         const std::string argPort = std::to_string(port);
@@ -482,6 +484,7 @@ class ServerProcess
         const std::string argData = data.string();
         const std::string argStats = std::to_string(statsIntervalMs);
         const std::string argSync = std::to_string(syncBytes);
+        const std::string argClients = std::to_string(maxClients);
         const std::string executable = binary.string();
         Descriptor log(openLog(logPath));
         const pid_t expectedParent = getpid();
@@ -498,10 +501,20 @@ class ServerProcess
             if (dup2(log.get(), STDOUT_FILENO) < 0 || dup2(log.get(), STDERR_FILENO) < 0) {
                 _exit(127);
             }
+            if (fdLimit != 0) {
+                rlimit limits{};
+                if (getrlimit(RLIMIT_NOFILE, &limits) == -1 || limits.rlim_max < fdLimit) {
+                    _exit(127);
+                }
+                limits.rlim_cur = fdLimit;
+                if (setrlimit(RLIMIT_NOFILE, &limits) == -1) {
+                    _exit(127);
+                }
+            }
             execl(executable.c_str(), executable.c_str(), "--reader-mode", argMode.c_str(),
                   "--port", argPort.c_str(), "--data-file", argData.c_str(), "--quiet",
                   "--stats-interval-ms", argStats.c_str(), "--sync-bytes", argSync.c_str(),
-                  static_cast<char*>(nullptr));
+                  "--max-clients", argClients.c_str(), static_cast<char*>(nullptr));
             _exit(127);
         }
         m_pid = pid;
@@ -1350,6 +1363,69 @@ void runCrashRestart(const fs::path &binary, std::string_view mode, bool killRea
     }
 }
 
+void runClientLimit(const fs::path &binary, std::string_view mode, bool lowFdLimit)
+{
+    TemporaryDirectory directory("telemetry-client-limit-");
+    const auto dataPath = directory.path() / "records.bin";
+    const auto logPath = directory.path() / "server.log";
+    try {
+        const auto port = allocatePort();
+        const unsigned limit = lowFdLimit ? 32U : 2U;
+        ServerProcess server(binary, mode, port, dataPath, logPath, 100, 1024 * 1024,
+                             lowFdLimit ? 4096U : 2U, lowFdLimit ? 64 : 0);
+        server.waitReady();
+        waitForMetric(server, logPath, "[metrics]", "clients_limit", limit);
+        std::vector<Descriptor> clients;
+        std::map<std::uint32_t, std::uint64_t> expected;
+        for (unsigned index = 0; index < limit; ++index) {
+            const auto sensor = 100U + index;
+            clients.emplace_back(connectClient(port));
+            sendFrame(clients.back().get(), record(sensor, 1));
+            expected[sensor] = 1;
+        }
+        waitForMetric(server, logPath, "[metrics]", "accepted_total", limit);
+        waitForMetric(server, logPath, "[metrics]", "clients_active", limit);
+
+        // A successful TCP handshake is not admission to the application.
+        for (unsigned index = 0; index < 3; ++index) {
+            auto excess = connectClient(port);
+            waitForPeerClose(excess.get(), true);
+        }
+        waitForMetric(server, logPath, "[metrics]", "clients_rejected_total", 3);
+        // Existing connections remain usable at the limit.
+        sendFrame(clients.back().get(), record(100U + limit - 1, 2));
+        ++expected[100U + limit - 1];
+        finishClient(clients.front().get());
+        clients.erase(clients.begin());
+        {
+            auto replacement = connectClient(port);
+            sendFrame(replacement.get(), record(500, 1));
+            finishClient(replacement.get());
+            expected[500] = 1;
+        }
+        for (const auto &client : clients) {
+            finishClient(client.get());
+        }
+        waitForFile(dataPath, (static_cast<std::uint64_t>(limit) + 2) * kFrameSize, server);
+        server.stopGracefully();
+        const auto logs = logContents(logPath);
+        require(metricEquals(logs, "[metrics]", "clients_rejected_total", 3),
+                "incorrect rejected connection count");
+        require(logs.find("descriptor exhaustion during accept") == std::string::npos,
+                "connection limit failed to preserve descriptor headroom");
+        const auto verified = verifyRecords(dataPath, expected);
+        std::cout << logs << '\n'
+                  << "client_limit mode=" << mode << " limit=" << limit
+                  << " rejected=3 frames=" << verified << " verified=PASS\n";
+    } catch (...) {
+        try {
+            std::cerr << logContents(logPath) << '\n';
+        } catch (...) {
+        }
+        throw;
+    }
+}
+
 unsigned parseRounds(std::string_view input)
 {
     unsigned rounds = 0;
@@ -1373,10 +1449,11 @@ int main(int argc, char* argv[])
         if ((argc != 4 && !(argc == 5 && scenario == "--soak")) ||
             (scenario != "--mode" && scenario != "--protocol" && scenario != "--stress" &&
              scenario != "--soak" && scenario != "--backpressure" &&
-             scenario != "--crash-restart" && scenario != "--reader-crash-restart")) {
+             scenario != "--crash-restart" && scenario != "--reader-crash-restart" &&
+             scenario != "--client-limit" && scenario != "--fd-limit")) {
             std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
                          "--mode|--protocol|--stress|--soak|--backpressure|--crash-restart|"
-                         "--reader-crash-restart process|thread "
+                         "--reader-crash-restart|--client-limit|--fd-limit process|thread "
                          "[SOAK_ROUNDS]]\n";
             return 2;
         }
@@ -1390,6 +1467,8 @@ int main(int argc, char* argv[])
             runMode(binary, mode);
         } else if (scenario == "--crash-restart" || scenario == "--reader-crash-restart") {
             runCrashRestart(binary, mode, scenario == "--reader-crash-restart");
+        } else if (scenario == "--client-limit" || scenario == "--fd-limit") {
+            runClientLimit(binary, mode, scenario == "--fd-limit");
         } else {
             const unsigned rounds = argc == 5 ? parseRounds(argv[4]) : kDefaultSoakRounds;
             runLongMode(binary, mode, scenario, rounds);
