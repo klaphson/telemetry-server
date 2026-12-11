@@ -136,8 +136,8 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     std::array<epoll_event, kMaxEvents> events{};
 
     std::cout << "[server] pid=" << getpid() << '\n'
-              << "[server] client limit=" << m_clientLimit
-              << " configured=" << m_config.maxClients << '\n'
+              << "[server] client limit=" << m_clientLimit << " configured=" << m_config.maxClients
+              << '\n'
               << "[server] listening on 0.0.0.0:" << m_config.port << '\n';
 
     State state = State::Running;
@@ -180,8 +180,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
                << " accepted_per_sec=" << std::fixed << std::setprecision(1) << rate
                << " clients_active=" << m_clients.size() << " ring_pending_bytes=" << pending
                << " clients_limit=" << m_clientLimit
-               << " clients_rejected_total=" << m_rejectedClients
-               << " ring_fill_percent="
+               << " clients_rejected_total=" << m_rejectedClients << " ring_fill_percent="
                << (100.0 * static_cast<double>(pending) /
                    static_cast<double>(SharedRingBuffer::capacityBytes))
                << " backpressure_pauses=" << m_backpressurePauses
