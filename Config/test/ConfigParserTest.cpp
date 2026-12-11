@@ -52,6 +52,7 @@ TEST_CASE("configuration uses defaults without arguments")
 
     REQUIRE(config.syncEveryBytes == 1 * 1024 * 1024);
     REQUIRE(config.statsIntervalMs == 0);
+    REQUIRE(config.maxClients == 256);
 
     REQUIRE_FALSE(config.quiet);
 
@@ -303,4 +304,19 @@ TEST_CASE("configuration recognizes both help options")
         REQUIRE(parseOptions({option}, config, errors) == ParseStatus::HelpRequested);
         REQUIRE(errors.str().empty());
     }
+}
+
+TEST_CASE("configuration validates the connection limit")
+{
+    AppConfig config;
+    std::ostringstream errors;
+    REQUIRE(parseOptions({"--max-clients", "1"}, config, errors) == ParseStatus::Success);
+    REQUIRE(config.maxClients == 1);
+    REQUIRE(parseOptions({"--max-clients", "4096"}, config, errors) == ParseStatus::Success);
+    REQUIRE(config.maxClients == 4096);
+    for (const auto* value : {"0", "4097", "-1", "abc", "1x", "4294967296", ""}) {
+        CAPTURE(value);
+        REQUIRE(parseOptions({"--max-clients", value}, config, errors) == ParseStatus::Error);
+    }
+    REQUIRE(parseOptions({"--max-clients"}, config, errors) == ParseStatus::Error);
 }
