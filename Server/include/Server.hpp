@@ -16,6 +16,7 @@ struct ServerConfig {
     std::uint16_t port = 9000;
     bool quiet = false;
     std::uint32_t statsIntervalMs = 0;
+    std::uint32_t maxClients = 256;
 };
 
 class SharedRingBuffer;
@@ -57,6 +58,8 @@ class Server
 
     ServerConfig m_config;
     std::unordered_map<int, ClientState> m_clients;
+    std::uint32_t m_clientLimit = 0;
+    std::uint64_t m_rejectedClients = 0;
     std::uint64_t m_acceptedFrames = 0;
     std::uint64_t m_protocolErrors = 0;
     std::uint64_t m_backpressurePauses = 0;

@@ -24,6 +24,8 @@ struct AppConfig {
     // Zero disables periodic metrics; nonzero value is 100..60000 ms.
     std::uint32_t statsIntervalMs = 0;
 
+    std::uint32_t maxClients = 256;
+
     bool quiet = false;
 };
 

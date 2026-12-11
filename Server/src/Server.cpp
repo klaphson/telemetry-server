@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/epoll.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -32,6 +33,8 @@ namespace
 {
 
 constexpr int kMaxEvents = 64;
+constexpr unsigned kMaxAcceptAttempts = 64;
+constexpr rlim_t kReservedDescriptors = 32;
 constexpr std::size_t kReadBufferSize = 4096;
 constexpr std::size_t kMaxClientBuffer = 64 * 1024;
 constexpr std::size_t kPauseIngressBytes = 3 * 1024 * 1024;
@@ -51,6 +54,24 @@ Server::~Server()
 int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int signalFd,
                 pid_t readerPid, const ReaderCompletion* readerCompletion)
 {
+    // Leave headroom for the listener, epoll, IPC, logs and storage.
+    // Inherited descriptors or system-wide exhaustion can still cause EMFILE/ENFILE.
+    rlimit limits{};
+    if (getrlimit(RLIMIT_NOFILE, &limits) == -1) {
+        perror("getrlimit(RLIMIT_NOFILE)");
+        return EXIT_FAILURE;
+    }
+    if (m_config.maxClients == 0 || m_config.maxClients > 4096 ||
+        limits.rlim_cur <= kReservedDescriptors) {
+        std::cerr << "[server] invalid client limit or insufficient descriptor headroom\n";
+        return EXIT_FAILURE;
+    }
+    m_clientLimit = m_config.maxClients;
+    if (limits.rlim_cur != RLIM_INFINITY) {
+        m_clientLimit = static_cast<std::uint32_t>(
+            std::min<rlim_t>(m_config.maxClients, limits.rlim_cur - kReservedDescriptors));
+    }
+
     int listen_fd = createSocket();
 
     if (listen_fd == -1) {
@@ -115,6 +136,8 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     std::array<epoll_event, kMaxEvents> events{};
 
     std::cout << "[server] pid=" << getpid() << '\n'
+              << "[server] client limit=" << m_clientLimit
+              << " configured=" << m_config.maxClients << '\n'
               << "[server] listening on 0.0.0.0:" << m_config.port << '\n';
 
     State state = State::Running;
@@ -156,6 +179,8 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
         report << "[metrics] accepted_total=" << m_acceptedFrames
                << " accepted_per_sec=" << std::fixed << std::setprecision(1) << rate
                << " clients_active=" << m_clients.size() << " ring_pending_bytes=" << pending
+               << " clients_limit=" << m_clientLimit
+               << " clients_rejected_total=" << m_rejectedClients
                << " ring_fill_percent="
                << (100.0 * static_cast<double>(pending) /
                    static_cast<double>(SharedRingBuffer::capacityBytes))
@@ -401,7 +426,9 @@ bool Server::handleEvent(const epoll_event &event, int epollFd, int listenFd,
 
 bool Server::acceptClients(int epoll_fd, int listen_fd)
 {
-    while (true) {
+    // Level-triggered epoll reports a remaining backlog on the next dispatch.
+    // Bound attempts even when connections arrive faster than we reject them.
+    for (unsigned attempt = 0; attempt < kMaxAcceptAttempts; ++attempt) {
         sockaddr_in client_address{};
         socklen_t client_length = sizeof(client_address);
 
@@ -409,6 +436,12 @@ bool Server::acceptClients(int epoll_fd, int listen_fd)
                                       &client_length, SOCK_NONBLOCK | SOCK_CLOEXEC);
 
         if (client_fd >= 0) {
+            if (m_clients.size() >= m_clientLimit) {
+                ++m_rejectedClients;
+                close(client_fd);
+                continue;
+            }
+
             if (!addEpollFd(epoll_fd, client_fd, EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP)) {
                 perror("epoll_ctl ADD client");
                 close(client_fd);
@@ -433,9 +466,15 @@ bool Server::acceptClients(int epoll_fd, int listen_fd)
             continue;
         }
 
+        // Fail closed on actual descriptor exhaustion instead of spinning
+        // on a permanently readable listener. Main performs normal cleanup.
+        if (errno == EMFILE || errno == ENFILE) {
+            std::cerr << "[server] descriptor exhaustion during accept\n";
+        }
         perror("accept4");
         return false;
     }
+    return true;
 }
 
 bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int dataReadyFd,

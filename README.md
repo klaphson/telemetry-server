@@ -354,6 +354,34 @@ a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.
 
+### Connection and descriptor limits (Stage 31.1)
+
+The Server admits at most the configured max-clients (default 256, range
+1..4096). At startup its effective limit is the smaller of the configured
+value and the finite soft RLIMIT_NOFILE minus 32 reserved descriptors.
+A soft limit of 32 or lower fails startup. The reserve is a conservative
+policy, not an exact accounting of inherited or future descriptors.
+The effective limit is logged and reported as clients_limit; excess accepted
+TCP sockets are immediately closed, without registration or per-rejection
+logging. clients_rejected_total counts those closures. A TCP handshake
+does not guarantee application admission. Existing connections are retained
+and slots become available after disconnect. Each listener dispatch makes
+at most 64 accept attempts; remaining backlog is reported by level-triggered
+epoll. Actual EMFILE/ENFILE remains a fatal error with explicit diagnostics
+and normal cleanup, rather than a busy loop.
+
+```bash
+./build/telemetry-server --max-clients 64 --stats-interval-ms 1000 --quiet
+ctest --test-dir build -R '^telemetry_(client-limit|fd-limit)_' -V
+```
+
+Four TCP regression tests cover both Reader modes, limit 2 and a test-owned
+child with soft RLIMIT_NOFILE=64 (effective limit 32), three excess connections,
+continued service of existing clients, slot reuse and exact persisted data.
+The limit does not authenticate clients, cap total disk consumption, impose
+idle timeouts or guarantee fairness of reads under sustained traffic.
+The default and headroom are policy choices, not measured capacity limits.
+
 ### Static analysis (Stage 30.2)
 
 Clang-tidy 18 uses a separate CMake Debug configuration with Clang 18,
@@ -457,6 +485,7 @@ With no arguments, the server uses these defaults:
 | Option | Default | Requirements |
 | --- | --- | --- |
 | `--port PORT` | `9000` | Integer from 1 through 65535 |
+| `--max-clients N` | `256` | Integer from 1 through 4096; reduced by descriptor headroom |
 | `--data-file PATH` | `telemetry.bin` | Nonempty path; parent directory must already exist |
 | `--segment-bytes BYTES` | `67108864` (64 MiB) | At least 32 bytes and a multiple of 32 |
 | `--sync-bytes BYTES` | `1048576` (1 MiB) | Zero to disable byte-based syncing, or at most the segment size |

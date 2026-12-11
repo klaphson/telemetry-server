@@ -142,6 +142,16 @@ ParseStatus parseArguments(int argc, char* const argv[], AppConfig &config,
             continue;
         }
 
+        if (argument == "--max-clients") {
+            const auto value = nextValue();
+            if (!value || !parseUnsigned(*value, config.maxClients) || config.maxClients == 0 ||
+                config.maxClients > 4096) {
+                errorOutput << "invalid max clients (expected 1..4096)\n";
+                return ParseStatus::Error;
+            }
+            continue;
+        }
+
         if (argument == "--data-file") {
             const auto value = nextValue();
 
@@ -211,6 +221,7 @@ void printUsage(std::ostream &output, std::string_view programName)
            << "options:\n"
            << "  --reader-mode process|thread (default: process)\n"
            << "  --port PORT\n"
+           << "  --max-clients N (1..4096, default: 256)\n"
            << "  --data-file PATH\n"
            << "  --segment-bytes BYTES\n"
            << "  --sync-bytes BYTES\n"
