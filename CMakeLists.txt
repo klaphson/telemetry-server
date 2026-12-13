@@ -172,6 +172,14 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    foreach(mode IN ITEMS process thread)
+        add_test(NAME telemetry_bind_address_${mode}
+            COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                $<TARGET_FILE:telemetry-server> --bind-address ${mode})
+        set_tests_properties(telemetry_bind_address_${mode} PROPERTIES
+            TIMEOUT 120 RESOURCE_LOCK telemetry_tcp_port)
+    endforeach()
+
     if(TELEMETRY_ENABLE_STRESS_TESTS)
         foreach(mode IN ITEMS process thread)
             foreach(scenario IN ITEMS stress soak)

@@ -27,6 +27,8 @@ struct AppConfig {
     std::uint32_t maxClients = 256;
 
     bool quiet = false;
+
+    std::string bindAddress = "127.0.0.1";
 };
 
 } // namespace telemetry::config

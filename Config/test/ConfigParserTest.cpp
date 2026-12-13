@@ -45,6 +45,7 @@ TEST_CASE("configuration uses defaults without arguments")
 
     REQUIRE(config.readerMode == ReaderMode::Process);
     REQUIRE(config.port == 9000);
+    REQUIRE(config.bindAddress == "127.0.0.1");
 
     REQUIRE(config.dataFilePath == "telemetry.bin");
 
@@ -319,4 +320,23 @@ TEST_CASE("configuration validates the connection limit")
         REQUIRE(parseOptions({"--max-clients", value}, config, errors) == ParseStatus::Error);
     }
     REQUIRE(parseOptions({"--max-clients"}, config, errors) == ParseStatus::Error);
+}
+
+TEST_CASE("configuration accepts only numeric IPv4 bind addresses")
+{
+    AppConfig config;
+    std::ostringstream errors;
+    for (const auto* value : {"127.0.0.1", "127.0.0.2", "0.0.0.0", "192.0.2.1"}) {
+        CAPTURE(value);
+        REQUIRE(parseOptions({"--bind-address", value}, config, errors) == ParseStatus::Success);
+        REQUIRE(config.bindAddress == value);
+    }
+    for (const auto* value : {"", "localhost", "::1", "127.1", "256.0.0.1", "127.0.0.1 ",
+                              "127.0.0.1:9000", "127.0.0.1/8"}) {
+        CAPTURE(value);
+        REQUIRE(parseOptions({"--bind-address", value}, config, errors) == ParseStatus::Error);
+    }
+    REQUIRE(parseOptions({"--bind-address"}, config, errors) == ParseStatus::Error);
+    REQUIRE(parseOptions({"--bind-address", "x", "--bind-address", "0.0.0.0"}, config, errors) ==
+            ParseStatus::Error);
 }

@@ -138,7 +138,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     std::cout << "[server] pid=" << getpid() << '\n'
               << "[server] client limit=" << m_clientLimit << " configured=" << m_config.maxClients
               << '\n'
-              << "[server] listening on 0.0.0.0:" << m_config.port << '\n';
+              << "[server] listening on " << m_config.bindAddress << ':' << m_config.port << '\n';
 
     State state = State::Running;
     int result = EXIT_FAILURE;
@@ -301,7 +301,11 @@ bool Server::bindSocket(int fd) const
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(m_config.port);
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (m_config.bindAddress.find('\0') != std::string::npos ||
+        inet_pton(AF_INET, m_config.bindAddress.c_str(), &address.sin_addr) != 1) {
+        errno = EINVAL;
+        return false;
+    }
 
     return bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != -1;
 }
