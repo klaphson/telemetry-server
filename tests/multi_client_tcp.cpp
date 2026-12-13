@@ -487,7 +487,8 @@ class ServerProcess
         const std::string argClients = std::to_string(maxClients);
         std::vector<std::string> arguments{binary.string(), "--reader-mode", argMode};
         arguments.insert(arguments.end(), {"--port", argPort, "--data-file", argData, "--quiet"});
-        arguments.insert(arguments.end(), {"--stats-interval-ms", argStats, "--sync-bytes", argSync});
+        arguments.insert(arguments.end(), {"--stats-interval-ms", argStats});
+        arguments.insert(arguments.end(), {"--sync-bytes", argSync});
         arguments.insert(arguments.end(), {"--max-clients", argClients});
         if (!bindAddress.empty()) {
             arguments.emplace_back("--bind-address");
