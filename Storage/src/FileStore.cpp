@@ -1,4 +1,5 @@
 #include "FileStore.hpp"
+#include "Log.hpp"
 #include "TelemetryCodec.hpp"
 
 #include <fcntl.h>
@@ -12,6 +13,8 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+
+using telemetry::logging::logInfo;
 
 namespace
 {
@@ -57,7 +60,7 @@ bool FileStore::openFile(std::string_view path)
         return false;
     }
 
-    std::cout << "[storage] opened " << m_directoryPath << '/' << m_fileName << '\n';
+    logInfo() << "[storage] opened " << m_directoryPath << '/' << m_fileName << '\n';
 
     return true;
 }
@@ -365,7 +368,7 @@ bool FileStore::rotate()
         return false;
     }
 
-    std::cout << "[storage] rotated " << m_fileName << " -> " << archiveName << '\n';
+    logInfo() << "[storage] rotated " << m_fileName << " -> " << archiveName << '\n';
 
     return true;
 }

@@ -399,6 +399,13 @@ bash tests/check_elf_hardening.sh build-bench/telemetry-server
 systemd-analyze security telemetry-server.service
 ```
 
+A CI regression on the previous main showed interleaved Server/Reader
+startup messages in thread mode. Normal stdout logging now uses C++20
+osyncstream through a shared helper; each message is emitted together
+relative to other users of that helper in the same process. This does
+not promise atomic ordering across processes or stdout/stderr. Existing
+bind tests still require the exact listening address and real TCP behavior.
+
 The storage test verifies rejection of final symlinks, dangling symlinks,
 hard links, FIFO with/without reader and unsafe write permissions;
 rejected opens cannot append, safe files can reopen, and active/rotated

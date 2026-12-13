@@ -13,6 +13,8 @@ option(TELEMETRY_BUILD_BENCHMARKS "Build load generator" OFF)
 option(TELEMETRY_PROFILE_CPU "Keep debug symbols and frame pointers in optimized builds for perf" OFF)
 
 add_library(telemetry_build_options INTERFACE)
+target_include_directories(telemetry_build_options INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Common/include")
 target_compile_options(telemetry_build_options INTERFACE
     -Wall -Wextra -Wpedantic -Wconversion -Wshadow
 )

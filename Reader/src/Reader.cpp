@@ -2,6 +2,7 @@
 
 #include "EventFd.hpp"
 #include "FileStore.hpp"
+#include "Log.hpp"
 #include "SharedRingBuffer.hpp"
 #include "TelemetryCodec.hpp"
 
@@ -20,12 +21,14 @@
 #include <sstream>
 #include <string_view>
 
+using telemetry::logging::logInfo;
+
 int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
                 const ReaderConfig &config) const
 {
     using namespace telemetry::protocol;
 
-    std::cout << "[reader] pid=" << getpid() << '\n';
+    logInfo() << "[reader] pid=" << getpid() << '\n';
 
     FileStore store{FileStoreConfig{.maxSegmentBytes = config.maxSegmentBytes,
                                     .syncEveryBytes = config.syncEveryBytes,
@@ -71,7 +74,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
                << " sync_p50_us=" << syncLatency.percentile(50)
                << " sync_p95_us=" << syncLatency.percentile(95)
                << " sync_p99_us=" << syncLatency.percentile(99) << " status=" << status << '\n';
-        std::cout << report.str();
+        logInfo() << report.str();
         // Publish only after a normal running report. A final failure report
         // must not make a failed Reader appear healthy.
         if (status == "running") {
@@ -92,7 +95,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
         return finish(EXIT_FAILURE);
     }
 
-    std::cout << "[reader] reading telemetry from shared memory\n";
+    logInfo() << "[reader] reading telemetry from shared memory\n";
 
     // 2048 frames per 64 KiB write when the ring is sufficiently busy.
     // Keep the staging buffer in the Reader; FileStore remains responsible
@@ -136,7 +139,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
 
         const TelemetryRecord &record = decoded.record;
         if (!config.quiet) {
-            std::cout << "[reader] telemetry:" << " sensor=" << record.sensorId
+            logInfo() << "[reader] telemetry:" << " sensor=" << record.sensorId
                       << " metric=" << record.metricId << " timestamp_ns=" << record.timestampNs
                       << " value=" << record.value << '\n';
         }
@@ -190,7 +193,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
                 return finish(EXIT_FAILURE);
             }
 
-            std::cout << "[reader] EOF\n";
+            logInfo() << "[reader] EOF\n";
             return finish(EXIT_SUCCESS);
         }
 

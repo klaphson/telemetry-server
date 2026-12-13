@@ -1,5 +1,6 @@
 #include "Server.hpp"
 #include "EventFd.hpp"
+#include "Log.hpp"
 #include "SharedRingBuffer.hpp"
 #include "TelemetryCodec.hpp"
 
@@ -28,6 +29,8 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+
+using telemetry::logging::logInfo;
 
 namespace
 {
@@ -135,7 +138,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
 
     std::array<epoll_event, kMaxEvents> events{};
 
-    std::cout << "[server] pid=" << getpid() << '\n'
+    logInfo() << "[server] pid=" << getpid() << '\n'
               << "[server] client limit=" << m_clientLimit << " configured=" << m_config.maxClients
               << '\n'
               << "[server] listening on " << m_config.bindAddress << ':' << m_config.port << '\n';
@@ -189,7 +192,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
                << " reader_heartbeat_age_ms=" << heartbeatAgeMs
                << " reader_stall_threshold_ms=" << stallThreshold.count()
                << " reader_health=" << readerHealth;
-        std::cout << report.str() << '\n';
+        logInfo() << report.str() << '\n';
         previousSample = now;
         previousAccepted = m_acceptedFrames;
         nextSample = now + interval;
@@ -372,7 +375,7 @@ bool Server::handleEvent(const epoll_event &event, int epollFd, int listenFd,
                 ingressPaused = false;
                 ++m_backpressureResumes;
 
-                std::cout << "[server] ingress resumed, IPC pending=" << ring.pendingBytes()
+                logInfo() << "[server] ingress resumed, IPC pending=" << ring.pendingBytes()
                           << '\n';
             }
         }
@@ -402,7 +405,7 @@ bool Server::handleEvent(const epoll_event &event, int epollFd, int listenFd,
             ingressPaused = true;
             ++m_backpressurePauses;
 
-            std::cout << "[server] ingress paused, ring buffer pending=" << ring.pendingBytes()
+            logInfo() << "[server] ingress paused, ring buffer pending=" << ring.pendingBytes()
                       << '\n';
 
             return true;
@@ -456,7 +459,7 @@ bool Server::acceptClients(int epoll_fd, int listen_fd)
             char ip[INET_ADDRSTRLEN]{};
             inet_ntop(AF_INET, &client_address.sin_addr, ip, sizeof(ip));
 
-            std::cout << "[server] client connected fd=" << client_fd << " from " << ip << ':'
+            logInfo() << "[server] client connected fd=" << client_fd << " from " << ip << ':'
                       << ntohs(client_address.sin_port) << '\n';
             continue;
         }
@@ -542,7 +545,7 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
 
                 const TelemetryRecord &record = decoded.record;
                 if (!m_config.quiet) {
-                    std::cout << "[server] fd=" << clientFd << " sensor=" << record.sensorId
+                    logInfo() << "[server] fd=" << clientFd << " sensor=" << record.sensorId
                               << " metric=" << record.metricId
                               << " timestamp_ns=" << record.timestampNs << " value=" << record.value
                               << '\n';
@@ -636,7 +639,7 @@ void Server::removeClient(int epoll_fd, int client_fd)
     close(client_fd);
     m_clients.erase(client_fd);
 
-    std::cout << "[server] client disconnected fd=" << client_fd << '\n';
+    logInfo() << "[server] client disconnected fd=" << client_fd << '\n';
 }
 
 void Server::removeAllClients(int epollFd)
@@ -665,7 +668,7 @@ bool Server::handleSignalEvent(const epoll_event &event, int epollFd, int &liste
         }
 
         if (signalState.shutdownRequested && state == State::Running) {
-            std::cout << "[server] entering draining state\n";
+            logInfo() << "[server] entering draining state\n";
 
             state = State::Draining;
             beginDraining(epollFd, listenFd);
@@ -692,7 +695,7 @@ bool Server::handleSignalFd(int signalFd, pid_t readerPid, SignalState &signalSt
             if (info.ssi_signo == static_cast<std::uint32_t>(SIGINT) ||
                 info.ssi_signo == static_cast<std::uint32_t>(SIGTERM)) {
 
-                std::cout << "[server] shutdown requested signal=" << info.ssi_signo << '\n';
+                logInfo() << "[server] shutdown requested signal=" << info.ssi_signo << '\n';
 
                 signalState.shutdownRequested = true;
 
@@ -745,12 +748,12 @@ bool Server::handleSignalFd(int signalFd, pid_t readerPid, SignalState &signalSt
                     break;
 
                 case CLD_STOPPED:
-                    std::cout << "[server] reader stopped signal=" << info.ssi_status << '\n';
+                    logInfo() << "[server] reader stopped signal=" << info.ssi_status << '\n';
 
                     break;
 
                 case CLD_CONTINUED:
-                    std::cout << "[server] reader continued\n";
+                    logInfo() << "[server] reader continued\n";
 
                     break;
 
@@ -790,7 +793,7 @@ void Server::beginDraining(int epollFd, int &listenFd)
         close(listenFd);
         listenFd = -1;
 
-        std::cout << "[server] stopped accepting clients\n";
+        logInfo() << "[server] stopped accepting clients\n";
     }
 
     removeAllClients(epollFd);
