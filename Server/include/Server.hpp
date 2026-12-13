@@ -17,6 +17,7 @@ struct ServerConfig {
     bool quiet = false;
     std::uint32_t statsIntervalMs = 0;
     std::uint32_t maxClients = 256;
+    std::string bindAddress = "127.0.0.1";
 };
 
 class SharedRingBuffer;

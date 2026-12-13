@@ -340,7 +340,7 @@ std::uint16_t allocatePort()
     return ntohs(address.sin_port);
 }
 
-Descriptor connectClient(std::uint16_t port)
+Descriptor connectClient(std::uint16_t port, const char* host = "127.0.0.1")
 {
     Descriptor sock(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
     require(sock.get() >= 0, systemError("socket client"));
@@ -350,7 +350,7 @@ Descriptor connectClient(std::uint16_t port)
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    require(inet_pton(AF_INET, host, &address.sin_addr) == 1, "invalid test IPv4 address");
     require(connect(sock.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
             systemError("connect"));
     return sock;
@@ -476,7 +476,7 @@ class ServerProcess
     ServerProcess(const fs::path &binary, std::string_view mode, std::uint16_t port,
                   const fs::path &data, const fs::path &logPath, std::uint32_t statsIntervalMs = 0,
                   std::uint64_t syncBytes = 1024 * 1024, unsigned maxClients = 256,
-                  rlim_t fdLimit = 0)
+                  rlim_t fdLimit = 0, std::string_view bindAddress = {})
         : m_logPath(logPath)
     {
         const std::string argPort = std::to_string(port);
@@ -485,7 +485,19 @@ class ServerProcess
         const std::string argStats = std::to_string(statsIntervalMs);
         const std::string argSync = std::to_string(syncBytes);
         const std::string argClients = std::to_string(maxClients);
-        const std::string executable = binary.string();
+        std::vector<std::string> arguments{binary.string(), "--reader-mode", argMode,
+                                           "--port", argPort, "--data-file", argData, "--quiet",
+                                           "--stats-interval-ms", argStats, "--sync-bytes", argSync,
+                                           "--max-clients", argClients};
+        if (!bindAddress.empty()) {
+            arguments.emplace_back("--bind-address");
+            arguments.emplace_back(bindAddress);
+        }
+        std::vector<char*> argv;
+        for (auto &argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        argv.push_back(nullptr);
         Descriptor log(openLog(logPath));
         const pid_t expectedParent = getpid();
         const pid_t pid = fork();
@@ -511,10 +523,7 @@ class ServerProcess
                     _exit(127);
                 }
             }
-            execl(executable.c_str(), executable.c_str(), "--reader-mode", argMode.c_str(),
-                  "--port", argPort.c_str(), "--data-file", argData.c_str(), "--quiet",
-                  "--stats-interval-ms", argStats.c_str(), "--sync-bytes", argSync.c_str(),
-                  "--max-clients", argClients.c_str(), static_cast<char*>(nullptr));
+            execv(argv.front(), argv.data());
             _exit(127);
         }
         m_pid = pid;
@@ -1426,6 +1435,79 @@ void runClientLimit(const fs::path &binary, std::string_view mode, bool lowFdLim
     }
 }
 
+void expectConnectionRefused(std::uint16_t port, const char* host)
+{
+    Descriptor sock(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    require(sock.get() >= 0, systemError("socket refusal probe"));
+    timeval timeout{5, 0};
+    require(setsockopt(sock.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0,
+            systemError("setsockopt"));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    require(inet_pton(AF_INET, host, &address.sin_addr) == 1, "invalid refusal probe address");
+    const int result = connect(sock.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address));
+    const int error = errno;
+    require(result == -1 && error == ECONNREFUSED, "connection was not refused on unbound address");
+}
+
+void runBindAddress(const fs::path &binary, std::string_view mode)
+{
+    struct Scenario {
+        const char* option;
+        const char* expectedAddress;
+        const char* allowed;
+        const char* second;
+        bool wildcard;
+    };
+    const Scenario scenarios[] = {
+        {"", "127.0.0.1", "127.0.0.1", "127.0.0.2", false},
+        {"127.0.0.2", "127.0.0.2", "127.0.0.2", "127.0.0.1", false},
+        {"0.0.0.0", "0.0.0.0", "127.0.0.1", "127.0.0.2", true},
+    };
+    for (const auto &scenario : scenarios) {
+        TemporaryDirectory directory("telemetry-bind-");
+        const auto dataPath = directory.path() / "records.bin";
+        const auto logPath = directory.path() / "server.log";
+        try {
+            const auto port = allocatePort();
+            ServerProcess server(binary, mode, port, dataPath, logPath, 0, 1024 * 1024, 256, 0,
+                                 scenario.option);
+            server.waitReady();
+            const auto expectedLog = std::string("[server] listening on ") +
+                                     scenario.expectedAddress + ":" + std::to_string(port);
+            require(logContents(logPath).find(expectedLog) != std::string::npos,
+                    "incorrect listening address log");
+            std::map<std::uint32_t, std::uint64_t> expected{{701, 1}};
+            {
+                auto client = connectClient(port, scenario.allowed);
+                sendFrame(client.get(), record(701, 1));
+                finishClient(client.get());
+            }
+            if (scenario.wildcard) {
+                auto client = connectClient(port, scenario.second);
+                sendFrame(client.get(), record(702, 1));
+                finishClient(client.get());
+                expected[702] = 1;
+            } else {
+                expectConnectionRefused(port, scenario.second);
+            }
+            waitForFile(dataPath, expected.size() * kFrameSize, server);
+            server.stopGracefully();
+            const auto verified = verifyRecords(dataPath, expected);
+            std::cout << logContents(logPath) << '\n'
+                      << "bind_address mode=" << mode << " address=" << scenario.expectedAddress
+                      << " frames=" << verified << " verified=PASS\n";
+        } catch (...) {
+            try {
+                std::cerr << logContents(logPath) << '\n';
+            } catch (...) {
+            }
+            throw;
+        }
+    }
+}
+
 unsigned parseRounds(std::string_view input)
 {
     unsigned rounds = 0;
@@ -1450,10 +1532,12 @@ int main(int argc, char* argv[])
             (scenario != "--mode" && scenario != "--protocol" && scenario != "--stress" &&
              scenario != "--soak" && scenario != "--backpressure" &&
              scenario != "--crash-restart" && scenario != "--reader-crash-restart" &&
-             scenario != "--client-limit" && scenario != "--fd-limit")) {
+             scenario != "--client-limit" && scenario != "--fd-limit" &&
+             scenario != "--bind-address")) {
             std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
                          "--mode|--protocol|--stress|--soak|--backpressure|--crash-restart|"
-                         "--reader-crash-restart|--client-limit|--fd-limit process|thread "
+                         "--reader-crash-restart|--client-limit|--fd-limit|--bind-address "
+                         "process|thread "
                          "[SOAK_ROUNDS]]\n";
             return 2;
         }
@@ -1469,6 +1553,8 @@ int main(int argc, char* argv[])
             runCrashRestart(binary, mode, scenario == "--reader-crash-restart");
         } else if (scenario == "--client-limit" || scenario == "--fd-limit") {
             runClientLimit(binary, mode, scenario == "--fd-limit");
+        } else if (scenario == "--bind-address") {
+            runBindAddress(binary, mode);
         } else {
             const unsigned rounds = argc == 5 ? parseRounds(argv[4]) : kDefaultSoakRounds;
             runLongMode(binary, mode, scenario, rounds);

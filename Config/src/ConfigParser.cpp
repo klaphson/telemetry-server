@@ -1,6 +1,8 @@
 #include "ConfigParser.hpp"
 #include "TelemetryCodec.hpp"
 
+#include <arpa/inet.h>
+
 #include <charconv>
 #include <concepts>
 #include <cstddef>
@@ -42,6 +44,13 @@ template <std::unsigned_integral T> bool parseUnsigned(std::string_view text, T 
 bool validate(const AppConfig &config, std::ostream &errorOutput)
 {
     using telemetry::protocol::kFrameSize;
+
+    in_addr address{};
+    if (config.bindAddress.find('\0') != std::string::npos ||
+        inet_pton(AF_INET, config.bindAddress.c_str(), &address) != 1) {
+        errorOutput << "invalid bind address (expected numeric IPv4 address)\n";
+        return false;
+    }
 
     if (config.port == 0) {
         errorOutput << "port must be between 1 and 65535\n";
@@ -122,6 +131,20 @@ ParseStatus parseArguments(int argc, char* const argv[], AppConfig &config,
                 return ParseStatus::Error;
             }
 
+            continue;
+        }
+
+        if (argument == "--bind-address") {
+            const auto value = nextValue();
+            if (!value) {
+                return ParseStatus::Error;
+            }
+            config.bindAddress = *value;
+            in_addr address{};
+            if (inet_pton(AF_INET, config.bindAddress.c_str(), &address) != 1) {
+                errorOutput << "invalid bind address (expected numeric IPv4 address)\n";
+                return ParseStatus::Error;
+            }
             continue;
         }
 
@@ -220,6 +243,7 @@ void printUsage(std::ostream &output, std::string_view programName)
     output << "usage: " << programName << " [options]\n\n"
            << "options:\n"
            << "  --reader-mode process|thread (default: process)\n"
+           << "  --bind-address IPv4 (default: 127.0.0.1)\n"
            << "  --port PORT\n"
            << "  --max-clients N (1..4096, default: 256)\n"
            << "  --data-file PATH\n"

@@ -9,6 +9,7 @@ User=telemetry
 Group=telemetry
 
 ExecStart=/usr/local/bin/telemetry-server \
+    --bind-address 127.0.0.1 \
     --port 9000 \
     --data-file /var/lib/telemetry-server/telemetry.bin \
     --segment-bytes 67108864 \

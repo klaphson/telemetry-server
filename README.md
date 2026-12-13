@@ -1,7 +1,7 @@
 # telemetry-server
 
 An educational Linux telemetry server written in C++20. It accepts fixed-size
-binary telemetry frames on TCP port 9000 by default, validates them, and forwards
+binary telemetry frames on IPv4 loopback (127.0.0.1), TCP port 9000 by default, validates them, and forwards
 them through a shared memory ring to a reader process that decodes the records,
 appends their binary frames to rotating files, and prints their fields.
 
@@ -354,6 +354,38 @@ a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.
 
+### Network exposure (Stage 31.2)
+
+The default listener is now 127.0.0.1:9000, not 0.0.0.0:9000.
+This intentionally changes behavior for remote clients. The new
+--bind-address option accepts only numeric IPv4 addresses using inet_pton;
+hostnames, IPv6 and invalid literals are rejected before startup. A valid
+but unavailable local address fails bind; there is no fallback to wildcard.
+
+```bash
+./build/telemetry-server --bind-address 127.0.0.1 --quiet
+ss -ltn 'sport = :9000'
+# Only for a trusted network, with an appropriate host firewall:
+# ./build/telemetry-server --bind-address 192.168.1.10 --quiet
+ctest --test-dir build -R '^telemetry_bind_address_' -V
+```
+
+Use the actual local IPv4 address for a specific interface, or explicitly
+request 0.0.0.0 to bind all IPv4 interfaces. Binding is not authentication,
+encryption, a source-address ACL or a firewall. Do not expose this protocol
+directly to the public Internet. Local processes can still connect.
+The supplied systemd unit explicitly binds loopback; an administrator may
+override ExecStart via a systemd drop-in (reset ExecStart first and retain
+other arguments). Compose publishes no ports and is a development setup.
+Container loopback is private to its network namespace; host port publishing
+requires a suitable container bind address and a deliberately restricted
+host-side mapping. Do not publish a wildcard listener indiscriminately.
+
+Both Reader modes are tested using Linux 127.0.0.1 and 127.0.0.2:
+default and explicit single-address binding must reject the other address,
+while an explicit wildcard must accept both. All admitted records are
+verified exactly. These local tests do not verify external firewall rules.
+
 ### Connection and descriptor limits (Stage 31.1)
 
 The Server admits at most the configured max-clients (default 256, range
@@ -484,6 +516,7 @@ With no arguments, the server uses these defaults:
 
 | Option | Default | Requirements |
 | --- | --- | --- |
+| `--bind-address IPv4` | `127.0.0.1` | Numeric IPv4 bind address; `0.0.0.0` explicitly enables all IPv4 interfaces |
 | `--port PORT` | `9000` | Integer from 1 through 65535 |
 | `--max-clients N` | `256` | Integer from 1 through 4096; reduced by descriptor headroom |
 | `--data-file PATH` | `telemetry.bin` | Nonempty path; parent directory must already exist |
@@ -525,7 +558,7 @@ before starting the server or reader. Examples of rejected arguments:
 | `--segment-bytes 33` | Segment not aligned to 32 bytes |
 | `--segment-bytes 32 --sync-bytes 64` | Sync interval exceeds segment size |
 | `--unknown` | Unknown option |
-| `--port` | Missing value; all four value-taking options require one |
+| `--port` | Missing value; all value-taking options require one |
 | `--data-file ""` | Empty data file path |
 
 ## Send telemetry
@@ -1190,7 +1223,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now telemetry-server.service
 ```
 
-The unit uses port 9000, 64 MiB segments, and a 1 MiB sync interval. systemd
+The unit binds to 127.0.0.1 on port 9000, uses 64 MiB segments, and a 1 MiB sync interval. systemd
 creates `/var/lib/telemetry-server` with mode `0750`, owned by the service
 account. The reader writes `telemetry.bin` and its archived segments there.
 The unit applies a `0027` umask and restricts filesystem writes using
@@ -1944,7 +1977,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now telemetry-server.service
 ```
 
-The unit uses port 9000, 64 MiB segments, and a 1 MiB sync interval. systemd
+The unit binds to 127.0.0.1 on port 9000, uses 64 MiB segments, and a 1 MiB sync interval. systemd
 creates `/var/lib/telemetry-server` with mode `0750`, owned by the service
 account. The reader writes `telemetry.bin` and its archived segments there.
 The unit applies a `0027` umask and restricts filesystem writes using

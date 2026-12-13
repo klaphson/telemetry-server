@@ -231,7 +231,8 @@ int main(int argc, char* argv[])
     const ServerConfig serverConfig{.port = config.port,
                                     .quiet = config.quiet,
                                     .statsIntervalMs = config.statsIntervalMs,
-                                    .maxClients = config.maxClients};
+                                    .maxClients = config.maxClients,
+                                    .bindAddress = config.bindAddress};
 
     SharedRingBuffer ring;
 
