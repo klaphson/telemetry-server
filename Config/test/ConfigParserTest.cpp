@@ -337,6 +337,6 @@ TEST_CASE("configuration accepts only numeric IPv4 bind addresses")
         REQUIRE(parseOptions({"--bind-address", value}, config, errors) == ParseStatus::Error);
     }
     REQUIRE(parseOptions({"--bind-address"}, config, errors) == ParseStatus::Error);
-    REQUIRE(parseOptions({"--bind-address", "localhost", "--bind-address", "127.0.0.1"},
-                         config, errors) == ParseStatus::Error);
+    REQUIRE(parseOptions({"--bind-address", "x", "--bind-address", "0.0.0.0"}, config, errors) ==
+            ParseStatus::Error);
 }

@@ -138,8 +138,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     std::cout << "[server] pid=" << getpid() << '\n'
               << "[server] client limit=" << m_clientLimit << " configured=" << m_config.maxClients
               << '\n'
-              << "[server] listening on " << m_config.bindAddress << ':' << m_config.port
-              << '\n';
+              << "[server] listening on " << m_config.bindAddress << ':' << m_config.port << '\n';
 
     State state = State::Running;
     int result = EXIT_FAILURE;
