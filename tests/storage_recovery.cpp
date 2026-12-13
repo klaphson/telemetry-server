@@ -259,7 +259,16 @@ void storagePathSafety()
         check(store.appendFrame(frame(1)), "cannot write target");
         check(store.sync(), "cannot sync target");
     }
+    // Unsafe inodes must be rejected before recovery can truncate their tail.
+    {
+        std::ofstream output(target, std::ios::binary | std::ios::app);
+        const auto incomplete = frame(2);
+        output.write(reinterpret_cast<const char*>(incomplete.data()), 11);
+        output.close();
+        check(static_cast<bool>(output), "cannot create partial target tail");
+    }
     const auto original = readBytes(target);
+    check(original.size() == kFrameSize + 11, "missing partial tail");
     const auto reject = [&](const fs::path &path) {
         FileStore store;
         check(!store.openFile(path.string()), "unsafe path was accepted");
@@ -303,6 +312,7 @@ void storagePathSafety()
     {
         FileStore store;
         check(store.openFile(target.string()), "safe file could not be reopened");
+        check(fs::file_size(target) == kFrameSize, "safe recovery did not truncate tail");
         check(store.appendFrame(frame(2)), "safe file append failed");
         check(store.sync(), "safe file sync failed");
     }
@@ -313,8 +323,8 @@ void storagePathSafety()
     const auto rotating = directory.file("rotating.bin");
     const mode_t previous = umask(0);
     {
-        FileStore store{FileStoreConfig{.maxSegmentBytes = kFrameSize,
-                                       .syncEveryBytes = kFrameSize}};
+        const FileStoreConfig config{.maxSegmentBytes = kFrameSize, .syncEveryBytes = kFrameSize};
+        FileStore store{config};
         const bool success = store.openFile(rotating.string()) && store.appendFrame(frame(1)) &&
                              store.appendFrame(frame(2)) && store.sync();
         umask(previous);
@@ -323,7 +333,8 @@ void storagePathSafety()
     unsigned count = 0;
     for (const auto &entry : fs::directory_iterator(directory.path())) {
         if (entry.path().filename().string().starts_with("rotating.bin")) {
-            struct stat status {};
+            struct stat status {
+            };
             check(stat(entry.path().c_str(), &status) == 0, "stat failed");
             check((status.st_mode & 0777) == 0640, "unexpected new segment permissions");
             ++count;
