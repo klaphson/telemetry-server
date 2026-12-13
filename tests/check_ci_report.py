@@ -7,6 +7,9 @@ from pathlib import Path
 
 REQUIRED = {
     "telemetry_storage_recovery_enospc",
+    "telemetry_storage_recovery_path-safety",
+    "telemetry_bind_address_process",
+    "telemetry_bind_address_thread",
     "telemetry_benchmark_harness",
     "telemetry_cpp_cpu_profiler_selftest",
     "telemetry_process_failure_coalesced-reader-exit",

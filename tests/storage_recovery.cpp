@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -248,6 +249,89 @@ void recoverAfterWriteFailure()
     expectFrames(path, expected);
 }
 
+void storagePathSafety()
+{
+    TemporaryDirectory directory;
+    const auto target = directory.file("original.bin");
+    {
+        FileStore store;
+        check(store.openFile(target.string()), "cannot create target");
+        check(store.appendFrame(frame(1)), "cannot write target");
+        check(store.sync(), "cannot sync target");
+    }
+    const auto original = readBytes(target);
+    const auto reject = [&](const fs::path &path) {
+        FileStore store;
+        check(!store.openFile(path.string()), "unsafe path was accepted");
+        check(!store.appendFrame(frame(2)), "failed open left writable descriptor");
+        check(readBytes(target) == original, "rejected path modified original file");
+    };
+
+    const auto symlink = directory.file("symlink.bin");
+    fs::create_symlink(target, symlink);
+    reject(symlink);
+    const auto missing = directory.file("missing.bin");
+    const auto dangling = directory.file("dangling.bin");
+    fs::create_symlink(missing, dangling);
+    reject(dangling);
+    check(!fs::exists(missing), "dangling symlink target was created");
+
+    const auto hardlink = directory.file("hardlink.bin");
+    fs::create_hard_link(target, hardlink);
+    reject(hardlink);
+    reject(target);
+    fs::remove(hardlink);
+
+    const auto fifo = directory.file("fifo");
+    check(mkfifo(fifo.c_str(), 0600) == 0, "cannot create FIFO");
+    reject(fifo);
+    const int reader = open(fifo.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    check(reader >= 0, "cannot open FIFO reader");
+    {
+        FileStore store;
+        const bool opened = store.openFile(fifo.string());
+        const bool appended = store.appendFrame(frame(2));
+        close(reader);
+        check(!opened && !appended, "FIFO with reader was accepted");
+    }
+
+    check(chmod(target.c_str(), 0660) == 0, "cannot set group write");
+    reject(target);
+    check(chmod(target.c_str(), 0642) == 0, "cannot set world write");
+    reject(target);
+    check(chmod(target.c_str(), 0640) == 0, "cannot restore permissions");
+    {
+        FileStore store;
+        check(store.openFile(target.string()), "safe file could not be reopened");
+        check(store.appendFrame(frame(2)), "safe file append failed");
+        check(store.sync(), "safe file sync failed");
+    }
+    const std::array<std::uint64_t, 2> expected{1, 2};
+    expectFrames(target, expected);
+
+    // Check new active and rotated segment permissions under a permissive umask.
+    const auto rotating = directory.file("rotating.bin");
+    const mode_t previous = umask(0);
+    {
+        FileStore store{FileStoreConfig{.maxSegmentBytes = kFrameSize,
+                                       .syncEveryBytes = kFrameSize}};
+        const bool success = store.openFile(rotating.string()) && store.appendFrame(frame(1)) &&
+                             store.appendFrame(frame(2)) && store.sync();
+        umask(previous);
+        check(success, "permission rotation failed");
+    }
+    unsigned count = 0;
+    for (const auto &entry : fs::directory_iterator(directory.path())) {
+        if (entry.path().filename().string().starts_with("rotating.bin")) {
+            struct stat status {};
+            check(stat(entry.path().c_str(), &status) == 0, "stat failed");
+            check((status.st_mode & 0777) == 0640, "unexpected new segment permissions");
+            ++count;
+        }
+    }
+    check(count == 2, "expected active and archived segment");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -255,7 +339,7 @@ int main(int argc, char* argv[])
     try {
         if (argc != 2) {
             std::cerr << "Usage: telemetry-storage-recovery-test "
-                         "restart|rotation|write-failure\n";
+                         "restart|rotation|write-failure|path-safety\n";
             return 2;
         }
         const std::string_view scenario{argv[1]};
@@ -265,6 +349,8 @@ int main(int argc, char* argv[])
             rotationAcrossRestarts();
         } else if (scenario == "write-failure") {
             recoverAfterWriteFailure();
+        } else if (scenario == "path-safety") {
+            storagePathSafety();
         } else {
             throw std::runtime_error("unknown test scenario");
         }

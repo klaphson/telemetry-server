@@ -354,6 +354,57 @@ a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.
 
+### Process and storage hardening (Stage 31.3)
+
+New segments are created with mode 0640 (further restricted by umask).
+On reopen, the active file must be regular, owned by the effective UID,
+have exactly one hard link and not be group/world writable. These checks
+use fstat on the open descriptor before partial-tail recovery. Final
+symlinks are refused with O_NOFOLLOW; O_NONBLOCK avoids blocking on FIFO
+open, and O_NOCTTY prevents acquiring a controlling terminal.
+A rejected active file is closed before returning failure. Existing
+read permissions are not silently changed: audit older files and migrate
+ownership/permissions deliberately while the service is stopped.
+Use a trusted, non-shared writable storage directory (systemd uses mode
+0750); this is not containment against malicious parent-path components,
+concurrent pathname replacement, devices in an untrusted directory or
+multiple writers. No automatic privilege escalation is attempted.
+
+The systemd unit already uses User/Group=telemetry, NoNewPrivileges and
+filesystem restrictions. It now clears bounding and ambient capabilities,
+restricts new socket families to AF_INET and AF_UNIX, disallows creating
+or joining namespaces, locks personality, restricts real-time scheduling
+and protects clock and kernel logs. These are service-only restrictions;
+the debugging container and direct CLI are unchanged. Use an unprivileged
+port (normally 9000). The existing packaging CI validates unit syntax,
+not a live sandbox; verify both Reader modes on a systemd host before
+production deployment.
+
+Optimized builds (Release, RelWithDebInfo, MinSizeRel) enable
+TELEMETRY_ENABLE_HARDENING by default: stack-protector-strong, PIE, glibc
+FORTIFY_SOURCE=2, full RELRO and a non-executable stack. The compiler flags
+cover the Server and its static libraries; linker flags cover the Server
+executable. Debug and TELEMETRY_ENABLE_SANITIZERS builds are unaffected.
+This policy uses GCC/Clang and Linux ELF linkers, and mitigates some
+exploitation techniques rather than preventing all memory errors.
+The Release CI checks the executable with readelf; stack protector
+symbol presence is evidence of instrumentation, not proof every function
+is protected. FORTIFY is a compile-time policy, not inferred from symbols.
+
+```bash
+ctest --test-dir build -R '^telemetry_storage_recovery_path-safety$' -V
+cmake -S . -B build-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build-bench --target telemetry-server
+bash tests/check_elf_hardening.sh build-bench/telemetry-server
+systemd-analyze security telemetry-server.service
+```
+
+The storage test verifies rejection of final symlinks, dangling symlinks,
+hard links, FIFO with/without reader and unsafe write permissions;
+rejected opens cannot append, safe files can reopen, and active/rotated
+segments retain mode 0640 under umask 0000. Ownership enforcement is
+not exercised by changing UID in the unprivileged test.
+
 ### Network exposure (Stage 31.2)
 
 The default listener is now 127.0.0.1:9000, not 0.0.0.0:9000.

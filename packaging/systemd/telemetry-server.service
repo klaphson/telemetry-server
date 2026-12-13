@@ -23,6 +23,14 @@ StateDirectoryMode=0750
 UMask=0027
 
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict

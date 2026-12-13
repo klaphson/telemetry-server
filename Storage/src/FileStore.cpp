@@ -201,6 +201,10 @@ bool FileStore::validateConfig() const
 
 bool FileStore::openDirectory(std::string_view path)
 {
+    if (path.find('\0') != std::string_view::npos) {
+        std::cerr << "[storage] invalid data file path\n";
+        return false;
+    }
     const std::filesystem::path fullPath{std::string{path}};
 
     const auto fileName = fullPath.filename();
@@ -235,13 +239,15 @@ bool FileStore::openActiveFile()
 {
     bool created = false;
 
-    m_fd = openat(m_directoryFd, m_fileName.c_str(),
-                  O_WRONLY | O_APPEND | O_CLOEXEC | O_CREAT | O_EXCL, 0640);
+    // Never follow the final symlink. Nonblocking open avoids waiting on a
+    // FIFO before fstat can reject it; it has no effect on regular file I/O.
+    constexpr int flags = O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY;
+    m_fd = openat(m_directoryFd, m_fileName.c_str(), flags | O_CREAT | O_EXCL, 0640);
 
     if (m_fd >= 0) {
         created = true;
     } else if (errno == EEXIST) {
-        m_fd = openat(m_directoryFd, m_fileName.c_str(), O_WRONLY | O_APPEND | O_CLOEXEC);
+        m_fd = openat(m_directoryFd, m_fileName.c_str(), flags);
 
         if (m_fd == -1) {
             perror("open existing telemetry file");
@@ -254,11 +260,13 @@ bool FileStore::openActiveFile()
 
     if (created) {
         if (!syncDirectory()) {
+            (void)closeActiveFile();
             return false;
         }
     }
 
     if (!recoverPartialFrame()) {
+        (void)closeActiveFile();
         return false;
     }
 
@@ -280,6 +288,13 @@ bool FileStore::recoverPartialFrame()
     if (!S_ISREG(status.st_mode)) {
         std::cerr << "[storage] data path is not " << "a regular file\n";
 
+        return false;
+    }
+
+    // Check the opened inode before recovery can truncate it.
+    if (status.st_uid != geteuid() || status.st_nlink != 1 ||
+        (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        std::cerr << "[storage] unsafe file ownership, link count or write permissions\n";
         return false;
     }
 

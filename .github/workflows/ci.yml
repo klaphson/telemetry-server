@@ -78,6 +78,9 @@ jobs:
           -DTELEMETRY_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
       - name: Build
         run: cmake --build build-ci
+      - name: Verify Release executable hardening
+        if: matrix.build_type == 'Release'
+        run: bash tests/check_elf_hardening.sh build-ci/telemetry-server
       - name: Run CTest including Python and process tests
         env:
           CI_SANITIZERS: ${{ matrix.sanitizers }}

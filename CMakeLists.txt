@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(TELEMETRY_ENABLE_HARDENING "Harden optimized Server builds" ON)
 option(TELEMETRY_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(TELEMETRY_BUILD_LIBFUZZER "Build the optional Clang coverage-guided codec fuzzer" OFF)
 option(TELEMETRY_ENABLE_STRESS_TESTS "Register opt-in long stress and soak tests" OFF)
@@ -53,6 +54,18 @@ add_executable(telemetry-server src/main.cpp)
 target_link_libraries(telemetry-server PRIVATE Config Server Reader Ipc telemetry_build_options
     Threads::Threads)
 
+# Keep instrumentation/debug configurations independent of release hardening.
+if(TELEMETRY_ENABLE_HARDENING AND NOT TELEMETRY_ENABLE_SANITIZERS)
+    set(hardened_config "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
+    foreach(target IN ITEMS Config Protocol Storage Ipc Reader Server telemetry-server)
+        target_compile_options(${target} PRIVATE
+            "$<${hardened_config}:-fstack-protector-strong;-fPIE>")
+        target_compile_definitions(${target} PRIVATE "$<${hardened_config}:_FORTIFY_SOURCE=2>")
+    endforeach()
+    target_link_options(telemetry-server PRIVATE
+        "$<${hardened_config}:-pie;-Wl,-z,relro,-z,now,-z,noexecstack>")
+endif()
+
 if(TELEMETRY_BUILD_BENCHMARKS)
     add_executable(telemetry-load bench/telemetry_load.cpp)
     target_link_libraries(telemetry-load PRIVATE Protocol telemetry_build_options)
@@ -67,7 +80,7 @@ if(BUILD_TESTING)
     add_executable(telemetry-storage-recovery-test tests/storage_recovery.cpp)
     target_link_libraries(telemetry-storage-recovery-test PRIVATE
         Storage Protocol telemetry_build_options Threads::Threads)
-    foreach(recovery_case IN ITEMS restart rotation write-failure)
+    foreach(recovery_case IN ITEMS restart rotation write-failure path-safety)
         add_test(NAME telemetry_storage_recovery_${recovery_case}
             COMMAND $<TARGET_FILE:telemetry-storage-recovery-test> ${recovery_case})
         set_tests_properties(telemetry_storage_recovery_${recovery_case}
