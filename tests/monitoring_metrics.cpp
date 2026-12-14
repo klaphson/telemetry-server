@@ -23,7 +23,6 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
-#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -93,9 +92,18 @@ class Fd
 
 std::string readText(const fs::path &path)
 {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
     require(static_cast<bool>(file), "log or telemetry file not readable");
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto size = file.tellg();
+    require(size >= 0, "could not determine file size");
+    file.seekg(0);
+    require(static_cast<bool>(file), "could not seek file");
+    // Read a snapshot: the Server can keep appending while we inspect its log.
+    std::string result(static_cast<std::size_t>(size), '\0');
+    file.read(result.data(), static_cast<std::streamsize>(size));
+    require(!file.bad(), "file read failed");
+    result.resize(static_cast<std::size_t>(file.gcount()));
+    return result;
 }
 
 std::uint16_t freePort()

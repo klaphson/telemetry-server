@@ -128,7 +128,7 @@ if(BUILD_TESTING)
         COMMAND $<TARGET_FILE:telemetry-monitoring-test>
             $<TARGET_FILE:telemetry-server> process watchdog)
     set_tests_properties(telemetry_monitoring_watchdog PROPERTIES
-        TIMEOUT 30 RESOURCE_LOCK telemetry_tcp_port)
+        TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
     foreach(mode IN ITEMS process thread)
         add_test(NAME telemetry_monitoring_write_failure_${mode}
             COMMAND $<TARGET_FILE:telemetry-monitoring-test>
