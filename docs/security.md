@@ -74,9 +74,13 @@ Existing tests cover specified behaviors, not absence of all vulnerabilities.
 ## Static analysis rollout
 
 Stage 31 adds six checks for POSIX status handling, ignored results, narrowing,
-sizeof, suspicious memset and memory manipulation. Initially they report warnings;
-the original correctness checks remain errors. Review each finding in context,
-add regression coverage for behavioral fixes, then promote clean checks.
+sizeof, suspicious memset and memory manipulation. The report-only trial
+(commit 0087873) found one project diagnostic: ignored inet_ntop return
+in Server.cpp. The result is now checked, with an explicit unknown-address
+fallback that preserves client admission. Existing bind tests also verify
+normal IPv4 peer logging. All six checks are promoted to errors; the
+original correctness checks remain errors. This is not a comprehensive
+audit of unchecked returns, casts or memory safety.
 The configured unused-return list is selective, not a general audit of all syscalls.
 In particular, cleanup close errors require an explicit policy: on Linux do not
 blindly retry close after failure. Explicit casts, return-value checks and

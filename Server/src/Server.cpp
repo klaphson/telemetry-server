@@ -457,9 +457,10 @@ bool Server::acceptClients(int epoll_fd, int listen_fd)
             m_clients.emplace(client_fd, ClientState{});
 
             char ip[INET_ADDRSTRLEN]{};
-            inet_ntop(AF_INET, &client_address.sin_addr, ip, sizeof(ip));
+            const char* address = inet_ntop(AF_INET, &client_address.sin_addr, ip, sizeof(ip));
+            const char* peer = address != nullptr ? address : "unknown";
 
-            logInfo() << "[server] client connected fd=" << client_fd << " from " << ip << ':'
+            logInfo() << "[server] client connected fd=" << client_fd << " from " << peer << ':'
                       << ntohs(client_address.sin_port) << '\n';
             continue;
         }

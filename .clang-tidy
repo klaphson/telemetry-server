@@ -1,7 +1,7 @@
 # Start with correctness checks, not naming or mechanical modernization.
 Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation'
-# Stage 31.4: review additional security checks before promoting to errors.
-WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle'
+# Stage 31.4: promote reviewed security checks after the diagnostic run.
+WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation'
 SystemHeaders: false
 FormatStyle: none
 # Project-specific selection. Cleanup close() requires a separate policy

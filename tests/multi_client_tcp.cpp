@@ -1496,7 +1496,10 @@ void runBindAddress(const fs::path &binary, std::string_view mode)
             waitForFile(dataPath, expected.size() * kFrameSize, server);
             server.stopGracefully();
             const auto verified = verifyRecords(dataPath, expected);
-            std::cout << logContents(logPath) << '\n'
+            const auto logs = logContents(logPath);
+            require(logs.find(" from 127.") != std::string::npos, "missing IPv4 peer address");
+            require(logs.find(" from unknown:") == std::string::npos, "unexpected peer fallback");
+            std::cout << logs << '\n'
                       << "bind_address mode=" << mode << " address=" << scenario.expectedAddress
                       << " frames=" << verified << " verified=PASS\n";
         } catch (...) {

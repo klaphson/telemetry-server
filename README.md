@@ -360,12 +360,14 @@ See [Security model](docs/security.md) for deployment assumptions, trust
 boundaries, threat register, regression coverage and residual risks.
 This is a threat model, not a penetration-test report or a security certification.
 
-The six security checks listed below are now enabled in diagnostic mode
-in .clang-tidy; existing WarningsAsErrors remain unchanged. The unused
-return-value check uses an explicit project-specific POSIX function list
-rather than the tool's default function list; intentional cleanup close()
-is reviewed separately. Inspect diagnostics from make tidy before
-promoting these checks to errors. No automatic fixes or global suppressions.
+The six security checks listed below were first enabled in diagnostic mode.
+The trial found an ignored inet_ntop result in Server.cpp; the Server now
+logs an explicit unknown peer address if conversion fails, without changing
+connection admission. After reviewing the trial, all six checks are errors
+alongside the original correctness checks. The unused return-value check
+uses an explicit project-specific POSIX function list rather than the
+tool's default function list; cleanup close() remains a separate review.
+No automatic fixes or new global suppressions.
 CI also requires the existing client/descriptor-limit, protocol-ingress,
 watchdog and storage-failure regression cases in its JUnit report.
 
@@ -520,8 +522,8 @@ and adding appropriate regression tests):
 
 | Stage | Candidate checks | Purpose |
 | --- | --- | --- |
-| 31 — Security (report-only) | `bugprone-posix-return`, `bugprone-unused-return-value`, `cppcoreguidelines-narrowing-conversions` | POSIX return conventions, ignored errors (configure checked functions), narrowing conversions |
-| 31 — Security (report-only) | `bugprone-sizeof-expression`, `bugprone-suspicious-memset-usage`, `bugprone-undefined-memory-manipulation` | Buffer sizes and unsafe memory operations |
+| 31 — Security (mandatory) | `bugprone-posix-return`, `bugprone-unused-return-value`, `cppcoreguidelines-narrowing-conversions` | POSIX return conventions, ignored errors (configure checked functions), narrowing conversions |
+| 31 — Security (mandatory) | `bugprone-sizeof-expression`, `bugprone-suspicious-memset-usage`, `bugprone-undefined-memory-manipulation` | Buffer sizes and unsafe memory operations |
 | 32 — Service maintenance | `bugprone-exception-escape`, `bugprone-unused-raii`, `concurrency-mt-unsafe` | Exception boundaries, resource lifetimes, unsafe library calls |
 | 33 — Architecture | `misc-include-cleaner`, `misc-header-include-cycle`, `misc-definitions-in-headers`, `modernize-use-override` | Include hygiene, cycles, header definitions and virtual interfaces |
 | 34 — Release review | `performance-unnecessary-value-param`, `performance-unnecessary-copy-initialization`, `performance-for-range-copy` | Candidate copies to review against measurements before changing behavior |
