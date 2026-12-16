@@ -1,5 +1,11 @@
 # Start with correctness checks, not naming or mechanical modernization.
-Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle'
+Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation'
+# Stage 31.4: review additional security checks before promoting to errors.
 WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle'
 SystemHeaders: false
 FormatStyle: none
+# Project-specific selection. Cleanup close() requires a separate policy
+# (never blindly retry close on Linux).
+CheckOptions:
+  bugprone-unused-return-value.CheckedFunctions: '::accept4;::bind;::connect;::listen;::socket;::open;::openat;::read;::write;::recv;::send;::mmap;::munmap;::fsync;::fdatasync;::ftruncate;::renameat;::fstat;::epoll_ctl;::setsockopt;::getrlimit;::setrlimit;::pthread_sigmask;::sigemptyset;::sigaddset;::waitid;::waitpid;::prctl;::clock_gettime;::inet_pton;::inet_ntop'
+  bugprone-unused-return-value.AllowCastToVoid: 'false'
