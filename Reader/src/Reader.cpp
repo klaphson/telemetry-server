@@ -153,6 +153,12 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
     static_assert(ipcBatchBytes % kFrameSize == 0);
     std::array<std::byte, ipcBatchBytes> ipcBatch{};
 
+    // Before the listener starts, no frames can have been produced. The first
+    // space notification therefore acknowledges successful open and recovery.
+    if (!telemetry::ipc::notifyEvent(spaceReadyFd)) {
+        return finish(EXIT_FAILURE);
+    }
+
     while (true) {
         bool consumedAny = false;
 

@@ -4,9 +4,11 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -125,7 +127,7 @@ class Child
 {
   public:
     Child(const fs::path &binary, const fs::path &log, const fs::path &data, std::uint16_t port,
-          std::string_view mode, bool limitFile = false)
+          std::string_view mode, bool limitFile = false, const char* notifySocket = nullptr)
     {
         const std::string portArg = std::to_string(port);
         const std::string modeArg(mode);
@@ -156,6 +158,10 @@ class Child
                 }
             }
             if (dup2(output, STDOUT_FILENO) == -1 || dup2(output, STDERR_FILENO) == -1) {
+                _exit(127);
+            }
+            if ((notifySocket ? setenv("NOTIFY_SOCKET", notifySocket, 1)
+                              : unsetenv("NOTIFY_SOCKET")) != 0) {
                 _exit(127);
             }
             execl(program.c_str(), program.c_str(), "--port", portArg.c_str(), "--reader-mode",
@@ -248,10 +254,10 @@ class Child
             drainLog();
             std::this_thread::sleep_for(20ms);
         }
-        require(!running(), "Server did not exit after storage failure");
+        require(!running(), "Server did not exit after injected failure");
         drainLog();
         require(WIFEXITED(m_status) && WEXITSTATUS(m_status) != 0 && WEXITSTATUS(m_status) != 127,
-                "expected application storage failure");
+                "expected application failure");
     }
 
     void stop()
@@ -504,6 +510,95 @@ void runWatchdog(const fs::path &binary)
     }
 }
 
+void runReadiness(const fs::path &binary, std::string_view mode)
+{
+    TempDir temp;
+    const auto log = temp.file("startup.log");
+    const auto data = temp.file("records.bin");
+    // Cover both systemd socket forms without requiring a system manager.
+    const bool abstract = mode == "thread";
+    const std::string endpoint =
+        abstract ? "@telemetry-ready-" + std::to_string(getpid()) : temp.file("notify").string();
+    Fd receiver(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    require(endpoint.size() < sizeof(address.sun_path), "notify endpoint too long");
+    std::memcpy(address.sun_path, endpoint.c_str(), endpoint.size() + 1);
+    if (abstract) {
+        address.sun_path[0] = '\0';
+    }
+    const auto length =
+        abstract ? offsetof(sockaddr_un, sun_path) + endpoint.size() : sizeof(address);
+    require(bind(receiver.get(), reinterpret_cast<sockaddr*>(&address),
+                 static_cast<socklen_t>(length)) == 0,
+            "cannot bind notify endpoint");
+    const auto expectSilence = [&] {
+        char byte{};
+        require(recv(receiver.get(), &byte, 1, 0) == -1 && errno == EAGAIN,
+                "unexpected readiness notification");
+    };
+    try {
+        {
+            Child failed(binary, log, temp.file("missing/data"), freePort(), mode, false,
+                         endpoint.c_str());
+            failed.waitFailure();
+            expectSilence();
+            require(readText(log).find("[server] listening on") == std::string::npos,
+                    "listening despite storage startup failure");
+        }
+        {
+            Fd blocker(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+            sockaddr_in busy{};
+            busy.sin_family = AF_INET;
+            busy.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t size = sizeof(busy);
+            require(bind(blocker.get(), reinterpret_cast<sockaddr*>(&busy), size) == 0 &&
+                        listen(blocker.get(), 1) == 0 &&
+                        getsockname(blocker.get(), reinterpret_cast<sockaddr*>(&busy), &size) == 0,
+                    "failed to reserve busy port");
+            Child failed(binary, log, data, ntohs(busy.sin_port), mode, false, endpoint.c_str());
+            failed.waitFailure();
+            expectSilence();
+            require(readText(log).find("bindSocket") != std::string::npos, "expected bind failure");
+        }
+        {
+            Child failed(binary, log, data, freePort(), mode, false, temp.file("absent").c_str());
+            failed.waitFailure();
+            require(readText(log).find("sendto NOTIFY_SOCKET") != std::string::npos,
+                    "missing notification failure diagnostic");
+        }
+        // Recovery of this incomplete tail must finish before the datagram.
+        std::ofstream(data, std::ios::binary).put('x');
+        require(fs::file_size(data) == 1, "failed to seed partial frame");
+        const auto port = freePort();
+        Child server(binary, log, data, port, mode, false, endpoint.c_str());
+        pollfd event{receiver.get(), POLLIN, 0};
+        require(poll(&event, 1, 8000) == 1, "readiness timeout");
+        std::array<char, 128> message{};
+        require(recv(receiver.get(), message.data(), message.size(), 0) == 7 &&
+                    std::string_view(message.data(), 7) == "READY=1",
+                "invalid readiness message");
+        require(fs::file_size(data) == 0, "ready before partial frame recovery");
+        sendFrames(port, 1);
+        const auto deadline = Clock::now() + 5s;
+        while (fs::file_size(data) == 0 && Clock::now() < deadline) {
+            require(server.running(), "server failed after ready");
+            std::this_thread::sleep_for(20ms);
+        }
+        server.stop();
+        require(fs::file_size(data) == telemetry::protocol::kFrameSize,
+                "first frame after ready was not persisted");
+        expectSilence();
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << readText(log) << '\n';
+        }
+        std::cout << "readiness mode=" << mode << " PASS\n";
+    } catch (...) {
+        std::cerr << readText(log) << '\n';
+        throw;
+    }
+}
+
 void runWriteFailure(const fs::path &binary, std::string_view mode)
 {
     TempDir temp;
@@ -550,8 +645,8 @@ void runWriteFailure(const fs::path &binary, std::string_view mode)
 int main(int argc, char* argv[])
 {
     try {
-        require(argc == 3 || argc == 4,
-                "usage: telemetry-monitoring-test SERVER process|thread [watchdog|write-failure]");
+        require(argc == 3 || argc == 4, "usage: telemetry-monitoring-test SERVER process|thread "
+                                        "[watchdog|write-failure|readiness]");
         const fs::path binary = fs::absolute(argv[1]);
         const std::string_view mode = argv[2];
         require(mode == "process" || mode == "thread", "unknown reader mode");
@@ -561,6 +656,8 @@ int main(int argc, char* argv[])
             runWatchdog(binary);
         } else if (std::string_view(argv[3]) == "write-failure") {
             runWriteFailure(binary, mode);
+        } else if (std::string_view(argv[3]) == "readiness") {
+            runReadiness(binary, mode);
         } else {
             throw std::runtime_error("unknown monitoring scenario");
         }

@@ -17,6 +17,8 @@ REQUIRED = {
     "telemetry_protocol_ingress_process",
     "telemetry_protocol_ingress_thread",
     "telemetry_monitoring_watchdog",
+    "telemetry_readiness_process",
+    "telemetry_readiness_thread",
     "telemetry_monitoring_write_failure_process",
     "telemetry_monitoring_write_failure_thread",
     "telemetry_benchmark_harness",

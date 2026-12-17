@@ -11,6 +11,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -28,6 +29,7 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 using telemetry::logging::logInfo;
@@ -42,6 +44,44 @@ constexpr std::size_t kReadBufferSize = 4096;
 constexpr std::size_t kMaxClientBuffer = 64 * 1024;
 constexpr std::size_t kPauseIngressBytes = 3 * 1024 * 1024;
 constexpr std::size_t kResumeIngressBytes = 1 * 1024 * 1024;
+
+bool notifyReady(std::string_view endpoint)
+{
+    if (endpoint.empty()) {
+        return true;
+    }
+
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const bool abstract = endpoint.front() == '@';
+    const auto bytes = endpoint.size() + (abstract ? 0U : 1U);
+    if ((!abstract && endpoint.front() != '/') || endpoint.size() < 2 ||
+        bytes > sizeof(address.sun_path)) {
+        std::cerr << "[server] invalid NOTIFY_SOCKET\n";
+        return false;
+    }
+    std::memcpy(address.sun_path, endpoint.data(), endpoint.size());
+    if (abstract) {
+        address.sun_path[0] = '\0';
+    }
+    const auto length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + bytes);
+    const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd == -1) {
+        perror("socket NOTIFY_SOCKET");
+        return false;
+    }
+    constexpr std::string_view message = "READY=1";
+    ssize_t sent;
+    do {
+        sent = sendto(fd, message.data(), message.size(), MSG_NOSIGNAL,
+                      reinterpret_cast<const sockaddr*>(&address), length);
+    } while (sent == -1 && errno == EINTR);
+    if (sent == -1) {
+        perror("sendto NOTIFY_SOCKET");
+    }
+    close(fd);
+    return sent == static_cast<ssize_t>(message.size());
+}
 
 } // namespace
 
@@ -94,22 +134,9 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
         return EXIT_FAILURE;
     }
 
-    if (listen(listen_fd, SOMAXCONN) == -1) {
-        perror("listen");
-        close(listen_fd);
-        return EXIT_FAILURE;
-    }
-
     const int epoll_fd = epoll_create1(EPOLL_CLOEXEC);
     if (epoll_fd == -1) {
         perror("epoll_create1");
-        close(listen_fd);
-        return EXIT_FAILURE;
-    }
-
-    if (!addEpollFd(epoll_fd, listen_fd, EPOLLIN | EPOLLERR | EPOLLHUP)) {
-        perror("epoll_ctl ADD listen");
-        close(epoll_fd);
         close(listen_fd);
         return EXIT_FAILURE;
     }
@@ -140,9 +167,9 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
 
     logInfo() << "[server] pid=" << getpid() << '\n'
               << "[server] client limit=" << m_clientLimit << " configured=" << m_config.maxClients
-              << '\n'
-              << "[server] listening on " << m_config.bindAddress << ':' << m_config.port << '\n';
+              << '\n';
 
+    bool listening = false;
     State state = State::Running;
     int result = EXIT_FAILURE;
     bool running = true;
@@ -240,6 +267,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
             break;
         }
 
+        bool spaceAvailable = false;
         for (int i = 0; i < ready; ++i) {
             const auto &event = events[static_cast<std::size_t>(i)];
 
@@ -273,6 +301,16 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
                 running = false;
                 break;
             }
+            if (event.data.fd == spaceReadyFd && (event.events & EPOLLIN) != 0U) {
+                spaceAvailable = true;
+            }
+        }
+        // Process shutdown and Reader failures from this batch before reporting readiness.
+        if (running && state == State::Running && !listening && spaceAvailable) {
+            if (!startListening(epoll_fd, listen_fd)) {
+                break;
+            }
+            listening = true;
         }
         reportMetrics(Clock::now(), false);
     }
@@ -286,6 +324,23 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     close(epoll_fd);
 
     return result;
+}
+
+bool Server::startListening(int epollFd, int listenFd) const
+{
+    if (listen(listenFd, SOMAXCONN) == -1) {
+        perror("listen");
+        return false;
+    }
+    if (!addEpollFd(epollFd, listenFd, EPOLLIN | EPOLLERR | EPOLLHUP)) {
+        perror("epoll_ctl ADD listen");
+        return false;
+    }
+    if (!notifyReady(m_config.notifySocket)) {
+        return false;
+    }
+    logInfo() << "[server] listening on " << m_config.bindAddress << ':' << m_config.port << '\n';
+    return true;
 }
 
 int Server::createSocket() const

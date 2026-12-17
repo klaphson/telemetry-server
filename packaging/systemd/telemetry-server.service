@@ -3,7 +3,9 @@ Description=Telemetry Server
 After=network.target
 
 [Service]
-Type=exec
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30s
 
 User=telemetry
 Group=telemetry
@@ -13,7 +15,9 @@ ExecStart=/usr/local/bin/telemetry-server \
     --port 9000 \
     --data-file /var/lib/telemetry-server/telemetry.bin \
     --segment-bytes 67108864 \
-    --sync-bytes 1048576
+    --sync-bytes 1048576 \
+    --quiet \
+    --stats-interval-ms 10000
 
 Restart=on-failure
 RestartSec=2s

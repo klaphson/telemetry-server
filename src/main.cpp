@@ -20,6 +20,8 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <string>
+#include <string_view>
 #include <thread>
 
 namespace
@@ -183,7 +185,7 @@ int runThreaded(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
 
 } // namespace
 
-int main(int argc, char* argv[])
+int main(int argc, char* argv[], char* envp[])
 {
     using namespace telemetry::config;
 
@@ -228,11 +230,23 @@ int main(int argc, char* argv[])
                                     .quiet = config.quiet,
                                     .statsIntervalMs = config.statsIntervalMs};
 
+    // Snapshot the Linux service environment before starting the Reader.
+    constexpr std::string_view notifyKey = "NOTIFY_SOCKET=";
+    std::string_view notifySocket;
+    for (auto entry = envp; *entry != nullptr; ++entry) {
+        const std::string_view value{*entry};
+        if (value.starts_with(notifyKey)) {
+            notifySocket = value.substr(notifyKey.size());
+            break;
+        }
+    }
+
     const ServerConfig serverConfig{.port = config.port,
                                     .quiet = config.quiet,
                                     .statsIntervalMs = config.statsIntervalMs,
                                     .maxClients = config.maxClients,
-                                    .bindAddress = config.bindAddress};
+                                    .bindAddress = config.bindAddress,
+                                    .notifySocket = std::string{notifySocket}};
 
     SharedRingBuffer ring;
 

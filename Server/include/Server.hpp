@@ -18,6 +18,7 @@ struct ServerConfig {
     std::uint32_t statsIntervalMs = 0;
     std::uint32_t maxClients = 256;
     std::string bindAddress = "127.0.0.1";
+    std::string notifySocket{};
 };
 
 class SharedRingBuffer;
@@ -70,6 +71,7 @@ class Server
     int createSocket() const;
     bool setSocketOptions(int fd) const;
     bool bindSocket(int fd) const;
+    bool startListening(int epollFd, int listenFd) const;
 
     // Event handling
     bool addEpollFd(int epollFd, int fd, std::uint32_t events) const;

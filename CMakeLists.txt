@@ -122,6 +122,11 @@ if(BUILD_TESTING)
                 $<TARGET_FILE:telemetry-server> ${mode})
         set_tests_properties(telemetry_monitoring_${mode} PROPERTIES
             TIMEOUT 25 RESOURCE_LOCK telemetry_tcp_port)
+        add_test(NAME telemetry_readiness_${mode}
+            COMMAND $<TARGET_FILE:telemetry-monitoring-test>
+                $<TARGET_FILE:telemetry-server> ${mode} readiness)
+        set_tests_properties(telemetry_readiness_${mode} PROPERTIES
+            TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
 
     add_test(NAME telemetry_monitoring_watchdog
