@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -30,6 +29,7 @@ namespace fs = std::filesystem;
 namespace
 {
 struct Options {
+    bool help = false;
     unsigned frames = 1'000'000;
     unsigned batch = 128;
     unsigned port = 19000;
@@ -78,8 +78,8 @@ Options parseOptions(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const std::string_view key{argv[i]};
         if (key == "--help" || key == "-h") {
-            printHelp();
-            std::exit(0);
+            o.help = true;
+            return o;
         }
         if (key == "--check") {
             o.check = true;
@@ -141,7 +141,7 @@ class NativeBinaries
         name.push_back('\0');
         const char* created = mkdtemp(name.data());
         if (created == nullptr) {
-            throw std::runtime_error("mkdtemp(/tmp) failed: " + std::string(std::strerror(errno)));
+            throw std::system_error(errno, std::generic_category(), "mkdtemp(/tmp) failed");
         }
         m_dir = created;
         try {
@@ -246,8 +246,27 @@ std::string tail(const fs::path &path)
 }
 
 void runCommand(const std::vector<std::string> &arguments, const fs::path &log,
-                unsigned timeoutSeconds)
+                unsigned timeoutSeconds, const NativeBinaries* binaries = nullptr)
 {
+    // Override paths only for the profiled subprocess. The strings and
+    // inherited entries must remain valid until posix_spawnp returns.
+    std::string serverEntry;
+    std::string senderEntry;
+    std::vector<char*> environment;
+    if (binaries != nullptr) {
+        serverEntry = "SERVER_BIN=" + binaries->server().string();
+        senderEntry = "SENDER_BIN=" + binaries->sender().string();
+        for (auto entry = environ; *entry != nullptr; ++entry) {
+            const std::string_view value{*entry};
+            if (!value.starts_with("SERVER_BIN=") && !value.starts_with("SENDER_BIN=")) {
+                environment.push_back(*entry);
+            }
+        }
+        environment.push_back(serverEntry.data());
+        environment.push_back(senderEntry.data());
+        environment.push_back(nullptr);
+    }
+
     posix_spawn_file_actions_t actions{};
     posix_spawnattr_t attr{};
     if (posix_spawn_file_actions_init(&actions) != 0 || posix_spawnattr_init(&attr) != 0) {
@@ -265,7 +284,7 @@ void runCommand(const std::vector<std::string> &arguments, const fs::path &log,
     if (rc != 0) {
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attr);
-        throw std::runtime_error("posix_spawn setup failed: " + std::string(std::strerror(rc)));
+        throw std::system_error(rc, std::generic_category(), "posix_spawn setup failed");
     }
     std::vector<char*> argv;
     argv.reserve(arguments.size() + 1);
@@ -273,12 +292,14 @@ void runCommand(const std::vector<std::string> &arguments, const fs::path &log,
         argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
     pid_t pid = -1;
-    rc = posix_spawnp(&pid, argv.front(), &actions, &attr, argv.data(), environ);
+    rc = posix_spawnp(&pid, argv.front(), &actions, &attr, argv.data(),
+                      binaries ? environment.data() : environ);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
     if (rc != 0) {
-        throw std::runtime_error("cannot start " + arguments.front() + ": " + std::strerror(rc) +
-                                 " (install perf or check PATH)");
+        throw std::system_error(rc, std::generic_category(),
+                                "cannot start " + arguments.front() +
+                                    " (install perf or check PATH)");
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{timeoutSeconds};
     int status = 0;
@@ -287,8 +308,9 @@ void runCommand(const std::vector<std::string> &arguments, const fs::path &log,
         if (done == pid)
             break;
         if (done == -1 && errno != EINTR) {
+            const int waitError = errno;
             kill(-pid, SIGKILL);
-            throw std::runtime_error("waitpid failed: " + std::string(std::strerror(errno)));
+            throw std::system_error(waitError, std::generic_category(), "waitpid failed");
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             kill(-pid, SIGKILL); // also stop benchmark and its Server/Reader children
@@ -425,6 +447,11 @@ void selfTest()
                 readFile(binaries.server()) != "test executable\n") {
                 throw std::runtime_error("native executable staging failed");
             }
+            runCommand({"printenv", "SERVER_BIN", "SENDER_BIN"}, path, 5, &binaries);
+            if (readFile(path) !=
+                binaries.server().string() + "\n" + binaries.sender().string() + "\n") {
+                throw std::runtime_error("incorrect benchmark child environment");
+            }
         }
         fs::remove(executable);
         if (fs::exists(staged))
@@ -505,10 +532,6 @@ void runProfile(const Options &o, const fs::path &executable)
     // The original build and its production code are never modified.
     const NativeBinaries native(server, sender);
     std::cout << "Native Linux executables: " << native.directory() << '\n';
-    if (setenv("SERVER_BIN", native.server().c_str(), 1) != 0 ||
-        setenv("SENDER_BIN", native.sender().c_str(), 1) != 0) {
-        throw std::runtime_error("setenv for benchmark binaries failed");
-    }
     const auto runMode = [&](std::string_view mode) {
         const fs::path csv = o.output / (std::string{mode} + "_runs.csv");
         fs::remove(csv);
@@ -529,7 +552,7 @@ void runProfile(const Options &o, const fs::path &executable)
                                        std::to_string(o.repeat), "--csv", csv.string()});
         std::cout << "Running perf " << mode << ": " << o.repeat << " x " << o.frames << " frames\n"
                   << std::flush;
-        runCommand(command, o.output / (std::string{mode} + ".log"), o.timeout);
+        runCommand(command, o.output / (std::string{mode} + ".log"), o.timeout, &native);
         verifyCsv(csv, o.frames, o.batch, o.repeat);
         if (mode == "record") {
             const fs::path data = o.output / "perf.data";
@@ -577,6 +600,10 @@ int main(int argc, char* argv[])
 {
     try {
         const Options options = parseOptions(argc, argv);
+        if (options.help) {
+            printHelp();
+            return 0;
+        }
         if (options.selfTest) {
             selfTest();
             return 0;

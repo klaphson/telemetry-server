@@ -1,7 +1,7 @@
 # Start with correctness checks, not naming or mechanical modernization.
 Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation,bugprone-exception-escape,bugprone-unused-raii,concurrency-mt-unsafe'
-# Stage 32: trial service maintenance checks as warnings.
-WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation'
+# Stage 32: enforce reviewed service and benchmark checks.
+WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation,bugprone-exception-escape,bugprone-unused-raii,concurrency-mt-unsafe'
 SystemHeaders: false
 FormatStyle: none
 # Project-specific selection. Cleanup close() requires a separate policy

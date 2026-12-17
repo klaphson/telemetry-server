@@ -22,6 +22,7 @@
 namespace
 {
 struct Options {
+    bool help = false;
     std::uint64_t frames = 100000;
     std::size_t batchFrames = 128;
     std::uint16_t port = 19000;
@@ -40,8 +41,8 @@ bool parseOptions(int argc, char* argv[], Options &o)
     for (int i = 1; i < argc; ++i) {
         const std::string_view key{argv[i]};
         if (key == "--help") {
-            std::cout << "usage: telemetry-load [--frames N] [--batch-frames N] [--port N]\n";
-            std::exit(EXIT_SUCCESS);
+            o.help = true;
+            return true;
         }
         if (key != "--frames" && key != "--batch-frames" && key != "--port")
             return false;
@@ -92,6 +93,10 @@ int main(int argc, char* argv[])
         std::cerr << "usage: telemetry-load [--frames 1..1000000] [--batch-frames 1..4096] [--port "
                      "1..65535]\n";
         return EXIT_FAILURE;
+    }
+    if (o.help) {
+        std::cout << "usage: telemetry-load [--frames N] [--batch-frames N] [--port N]\n";
+        return EXIT_SUCCESS;
     }
     const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd == -1) {

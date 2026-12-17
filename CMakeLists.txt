@@ -220,6 +220,12 @@ if(BUILD_TESTING)
     if(TELEMETRY_BUILD_BENCHMARKS)
         add_test(NAME telemetry_cpp_cpu_profiler_selftest
             COMMAND $<TARGET_FILE:telemetry-profile-cpu> --self-test)
+        set_tests_properties(telemetry_cpp_cpu_profiler_selftest PROPERTIES
+            ENVIRONMENT "SERVER_BIN=old-server;SENDER_BIN=old-sender")
+        add_test(NAME telemetry_profiler_help
+            COMMAND $<TARGET_FILE:telemetry-profile-cpu> --help)
+        add_test(NAME telemetry_load_help
+            COMMAND $<TARGET_FILE:telemetry-load> --help)
     endif()
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
