@@ -6,6 +6,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 missing_packages=()
 command -v pre-commit >/dev/null 2>&1 || missing_packages+=(pre-commit)
 command -v clang-format-18 >/dev/null 2>&1 || missing_packages+=(clang-format-18)
+command -v clang++-18 >/dev/null 2>&1 || missing_packages+=(clang-18)
+command -v clang-tidy-18 >/dev/null 2>&1 || missing_packages+=(clang-tidy-18)
 command -v nano >/dev/null 2>&1 || missing_packages+=(nano)
 [[ -r /usr/share/bash-completion/bash_completion ]] || missing_packages+=(bash-completion)
 

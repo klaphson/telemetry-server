@@ -524,7 +524,7 @@ and adding appropriate regression tests):
 | --- | --- | --- |
 | 31 — Security (mandatory) | `bugprone-posix-return`, `bugprone-unused-return-value`, `cppcoreguidelines-narrowing-conversions` | POSIX return conventions, ignored errors (configure checked functions), narrowing conversions |
 | 31 — Security (mandatory) | `bugprone-sizeof-expression`, `bugprone-suspicious-memset-usage`, `bugprone-undefined-memory-manipulation` | Buffer sizes and unsafe memory operations |
-| 32 — Service maintenance | `bugprone-exception-escape`, `bugprone-unused-raii`, `concurrency-mt-unsafe` | Exception boundaries, resource lifetimes, unsafe library calls |
+| 32 — Service maintenance (mandatory) | `bugprone-exception-escape`, `bugprone-unused-raii`, `concurrency-mt-unsafe` | Exception boundaries, resource lifetimes, unsafe library calls |
 | 33 — Architecture | `misc-include-cleaner`, `misc-header-include-cycle`, `misc-definitions-in-headers`, `modernize-use-override` | Include hygiene, cycles, header definitions and virtual interfaces |
 | 34 — Release review | `performance-unnecessary-value-param`, `performance-unnecessary-copy-initialization`, `performance-for-range-copy` | Candidate copies to review against measurements before changing behavior |
 
@@ -1224,7 +1224,10 @@ server. `make docker-build` builds the image; `make docker-run` builds and runs
 the application in a temporary container.
 
 The `.devcontainer` configuration also supports opening the project in the
-provided development container.
+provided development container. Its setup script checks for Clang 18,
+Clang-tidy 18 and clang-format 18 on start. To check service readiness in
+the container, run `make test` with no other server running. The tests use
+local Unix sockets. Validate the installed unit on a systemd host separately.
 
 The image includes the Docker CLI, Compose, and Buildx. Compose mounts the
 host's `/var/run/docker.sock` into the development container, so Docker commands
@@ -1273,6 +1276,23 @@ The unit in `packaging/systemd/telemetry-server.service` runs the server as the
 `/usr/local/bin/telemetry-server`. Use these commands on a Linux host running
 systemd, from the repository root. Stop any other server using port 9000 first.
 
+The unit uses `Type=notify` and `NotifyAccess=main`. After the Reader opens
+storage and recovers any partial tail, it wakes the Server via the first
+space eventfd notification. Only then does the Server call `listen()`, add
+the socket to epoll and send one `READY=1` datagram. This startup signal
+does not guarantee future writes, syncs or Reader health. Startup has a
+30-second systemd timeout. The CLI has no such deadline.
+
+Without `NOTIFY_SOCKET`, foreground runs require no service manager.
+The Server supports absolute pathname and Linux abstract (`@name`)
+Unix datagram sockets. An invalid or unreachable nonempty endpoint fails
+startup. Keep this variable unset in ordinary development shells.
+The C++ tests use local receivers, with no systemd dependency.
+
+```bash
+ctest --test-dir build -R '^telemetry_readiness_(process|thread)$' --output-on-failure --no-tests=error
+```
+
 Build a release executable without the test dependencies:
 
 ```bash
@@ -1305,24 +1325,34 @@ The unit applies a `0027` umask and restricts filesystem writes using
 `ProtectSystem=strict`; its state directory remains writable. If you change the
 data path, also adjust the unit's writable-directory settings and permissions.
 
-Inspect service status and follow the server and reader logs:
+The unit uses `--quiet` to omit per-record output and requests metrics
+every 10 seconds. Errors, connection events and shutdown logs remain visible.
+Check that the unit reaches `active/running`, then follow both metric streams.
 
 ```bash
+sudo systemctl show telemetry-server.service -p ActiveState -p SubState -p Result -p NRestarts
 sudo systemctl status telemetry-server.service
 sudo journalctl -u telemetry-server.service -f
 ```
 
-The unit restarts the application after failures with a two-second delay.
+If startup fails, inspect `journalctl -u telemetry-server.service -b -n 100`
+for storage permissions, a busy port or a notification error. Check free disk
+space and investigate rising `storage_errors` or `reader_health=suspected_stall`
+before resuming traffic. The unit retries failures after two seconds, subject
+to systemd start limits.
 To stop it, allowing up to 30 seconds for shutdown:
 
 ```bash
 sudo systemctl stop telemetry-server.service
 ```
 
-After editing the installed unit, run `sudo systemctl daemon-reload` followed by
-`sudo systemctl restart telemetry-server.service`. To update the executable,
-stop the service, repeat the executable installation command, and start it with
-`sudo systemctl start telemetry-server.service`.
+For an upgrade, pause senders, stop the service and verify clean Reader EOF
+and exit status. Keep the previous binary and unit together. Install the new
+pair, run `sudo systemctl daemon-reload` and `sudo systemctl start telemetry-server.service`.
+Verify status and metrics before resuming senders. On failure, stop the unit,
+restore both previous files, reload and start again. An older binary without
+readiness support will time out under the notify unit. Preserve the data
+directory and verify format compatibility before downgrading.
 
 ## Batched Reader storage writes
 
