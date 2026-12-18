@@ -1,14 +1,17 @@
 #include "SharedRingBuffer.hpp"
+#include "TelemetryCodec.hpp"
 
 #include <sys/mman.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <span>
 
 namespace
 {

@@ -5,8 +5,9 @@
 #include "Log.hpp"
 #include "SharedRingBuffer.hpp"
 #include "TelemetryCodec.hpp"
+#include "TelemetryRecord.hpp"
 
-#include <poll.h>
+#include <sys/poll.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>

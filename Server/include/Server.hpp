@@ -3,12 +3,12 @@
 
 #include "Buffer.hpp"
 
+#include <sys/types.h>
+
 #include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
-
-#include <sys/types.h>
 
 struct epoll_event;
 

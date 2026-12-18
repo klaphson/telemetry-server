@@ -3,9 +3,12 @@
 #include "Log.hpp"
 #include "SharedRingBuffer.hpp"
 #include "TelemetryCodec.hpp"
+#include "TelemetryRecord.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <sys/epoll.h>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
@@ -17,12 +20,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <iomanip>
 #include <iostream>

@@ -1,9 +1,11 @@
 #include "TelemetryCodec.hpp"
+#include "TelemetryRecord.hpp"
 
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 namespace telemetry::protocol
 {
