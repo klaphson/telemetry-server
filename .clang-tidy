@@ -1,6 +1,6 @@
 # Start with correctness checks, not naming or mechanical modernization.
-Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation,bugprone-exception-escape,bugprone-unused-raii,concurrency-mt-unsafe'
-# Stage 32: enforce reviewed service and benchmark checks.
+Checks: '-*,clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation,bugprone-exception-escape,bugprone-unused-raii,concurrency-mt-unsafe,misc-include-cleaner,misc-header-include-cycle,misc-definitions-in-headers,modernize-use-override'
+# Stage 33: review include and interface diagnostics before promotion.
 WarningsAsErrors: 'clang-analyzer-*,bugprone-use-after-move,bugprone-dangling-handle,bugprone-posix-return,bugprone-unused-return-value,cppcoreguidelines-narrowing-conversions,bugprone-sizeof-expression,bugprone-suspicious-memset-usage,bugprone-undefined-memory-manipulation,bugprone-exception-escape,bugprone-unused-raii,concurrency-mt-unsafe'
 SystemHeaders: false
 FormatStyle: none
