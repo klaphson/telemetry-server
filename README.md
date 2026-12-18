@@ -1,97 +1,43 @@
 # telemetry-server
 
-An educational Linux telemetry server written in C++20. It accepts fixed-size
-binary telemetry frames on IPv4 loopback (127.0.0.1), TCP port 9000 by default, validates them, and forwards
-them through a shared memory ring to a reader process that decodes the records,
-appends their binary frames to rotating files, and prints their fields.
+An educational Linux telemetry server written in C++20. By default it accepts
+fixed-size binary frames on 127.0.0.1 port 9000. It validates each frame and
+forwards the original bytes through a shared memory ring to a Reader that
+appends them to rotating files.
 
 ## Architecture
 
-Six static libraries, `Config`, `Server`, `Reader`, `Protocol`, `Storage`, and
-`Ipc`, are linked into one executable, `telemetry-server`. Both `Server` and
-`Reader` use the binary codec provided by `Protocol`; `Reader` uses `Storage` to
-persist frames. TCP connections, the shared ring, and the data file use the same
-32-byte frames.
+[Follow a TLRY frame from TCP to disk](docs/architecture.md). The guide
+shows how the Server and Reader coordinate startup, when backpressure
+stops ingress, and what can survive a crash. Its 64-frame example uses
+the integration tests to compare accepted, consumed, written and synced data.
 
-```text
-TCP clients → Server (parent process) → shared ring → Reader (child process)
-                                                       ├→ Storage → active file + archived segments
-                                                       └→ stdout
-```
+One executable links six static libraries. [main](src/main.cpp) validates
+options through `Config`, creates the shared ring and eventfds, then starts
+one Reader. The default `process` mode uses `fork()` without a second
+executable. The experimental [thread mode](#experimental-reader-thread)
+uses a `std::jthread` in the same address space.
 
-`src/main.cpp` parses and validates CLI options through `Config`, then creates
-the shared ring and two eventfds and calls `fork()`. It passes the selected port
-to the `Server` constructor through `ServerConfig` and the file and storage
-settings to the reader through `ReaderConfig`. The parent calls
-`Server::run(ring, dataReadyFd, spaceReadyFd, signalFd, readerPid)`; the child calls
-`Reader::run(ring, dataReadyFd, spaceReadyFd, readerConfig)` directly.
-Both processes run the same executable, without launching a separate Reader
-executable through `exec()`.
+- `Server` owns TCP sockets and per-client buffers. One epoll loop
+  validates complete frames and publishes the valid prefix of each batch.
+- `Ipc` provides the single-producer, single-consumer ring and eventfd
+  wakeups. The first space notification tells Server that Reader has
+  opened storage and recovered the active file. Only then can Server listen.
+- `Reader` checks each frame again using the same `Protocol` codec and
+  passes the original bytes to `Storage` for append, rotation and sync.
 
-- `Config` provides `AppConfig` defaults, CLI parsing, validation, and usage text.
-  Help and argument errors exit before any shared ring, child process, or listener
-  is created.
-- `main()` owns the shared ring and eventfd descriptors and waits for the child
-  with `waitpid()` when the server returns. It blocks `SIGINT`, `SIGTERM`, and
-  `SIGCHLD` before forking and gives the parent a `signalfd` for shutdown and
-  child-state notifications.
-- `Server` uses nonblocking sockets and `epoll` to accept connections, read
-  binary frames, and push frames into the shared ring. `handleEvent()` dispatches
-  one event; `run()` owns the wait loop and cleanup.
-- `Server::m_clients` stores each client's input buffer. `ClientState` is a
-  private nested struct. Disconnection and shutdown close client sockets and
-  remove their entries; the destructor closes any remaining client sockets.
-- `Buffer`, defined in `Server/include/Buffer.hpp`, holds bytes in `data`, tracks
-  the consumed prefix with `offset`, and compacts it when needed. Client input
-  uses a 4 KiB compaction threshold.
-- `SharedRingBuffer`, provided by `Ipc`, holds up to 4 MiB of frames in an anonymous
-  shared mapping created before `fork()`. Exactly one producer pushes frames and
-  one consumer pops them. The server pauses ingress at 3 MiB and checks the 1 MiB
-  resume threshold on space-ready notifications. The server notifies the reader
-  once after every TCP recv() that publishes complete frames, rather than once
-  per frame. The reader notifies the server after draining all available frames.
-- `Reader` pops complete frames from the ring, decodes them, appends them to
-  storage, and prints their fields. It blocks on the data-ready eventfd when idle.
-  Invalid IPC frames, eventfd errors, or storage errors cause a failure exit.
-- `FileStore`, provided by `Storage`, owns the active file and parent directory
-  descriptors. It appends complete frames, recovers an incomplete trailing frame
-  on open, rotates files at a configurable size limit, and syncs after a
-  configurable number of appended bytes. It also exposes `sync()` for
-  `fdatasync()` at clean reader EOF.
-
-The libraries borrow the ring and eventfd descriptors; `main()` owns their
-lifetimes. Client connections belong to `Server`.
-
-On `SIGINT` or `SIGTERM`, the server stops accepting clients, closes existing
-client connections, and waits for the shared ring to drain. The parent then marks
-the producer closed and wakes the reader through the data-ready eventfd. The
-reader syncs its data file before logging EOF and returning success. Input that
-has not been queued is not part of this drain. The ring's close flag and eventfd
-notifications are separate operations performed by the caller.
-
-The server monitors `SIGCHLD` for the reader's PID. A delivered reader exit,
-signal kill, or core dump notification stops the server with failure, even if the
-reader exited with code zero. This works while idle, without another client
-write. Reader stop and continue notifications are logged without initiating
-shutdown; notifications for other child PIDs are ignored. If one signal batch
-contains both reader termination and a shutdown request, reader failure takes
-precedence. `main()` reaps the reader with `waitpid()` after the server returns
-and reports a nonzero exit code or terminating signal.
-
-Child-state notifications can merge. On each `SIGCHLD`, the server also checks
-whether the Reader has exited without reaping it; `main()` retains responsibility
-for collecting the child. In process mode the Reader is killed if its parent dies.
-
-`main()` configures stdout for line buffering before `fork()`, including when
-output is redirected to a file. Buffering individual `<<` insertions until a
-newline reduces interleaved partial log lines. Ordering between the two
-processes can still vary.
+**Delivery semantics.** There is no application acknowledgement. Graceful
+shutdown drains published frames and waits for Reader's final sync.
+Unread TCP bytes and incomplete client frames can be lost. See the
+[security model](docs/security.md) before changing network exposure.
 
 ## Project layout
 
 ```text
 CMakeLists.txt                 Project settings, executable, and tests
-src/main.cpp                  Configuration wiring, shared IPC setup, and process management
+src/main.cpp                  Configuration wiring, IPC setup, and Reader lifetime
+docs/architecture.md          Frame flow, synchronization, failure paths and test examples
+docs/security.md              Trust boundaries, controls and residual risks
 Config/
     CMakeLists.txt            Config static library
     include/AppConfig.hpp    Runtime settings and defaults
@@ -348,8 +294,9 @@ logs are uploaded even on failure and retained for seven days.
 The five Release long tests run nightly and can also be started with the
 manual workflow option run_stress. A bounded Clang libFuzzer campaign runs
 on each workflow, ThreadSanitizer checks threaded TCP integration, and CI
-builds the development image and validates the systemd unit. Profiling measurements and static analysis are not part of this
-workflow. CI does not configure branch protection; after
+builds the development image and validates the systemd unit. The separate
+Clang-tidy job checks non-test code. Profiling stays outside this workflow.
+CI does not configure branch protection. After
 a successful first run, required checks can be configured in GitHub settings.
 Push and PR events can both run for the same branch; superseded runs of
 the same event/ref are cancelled.
@@ -520,16 +467,23 @@ sanitizers and clang-format remain independent checks.
 Check rollout (introduce in small batches after reviewing diagnostics
 and adding appropriate regression tests):
 
-| Stage | Candidate checks | Purpose |
+| Stage | Checks | Purpose |
 | --- | --- | --- |
 | 31 — Security (mandatory) | `bugprone-posix-return`, `bugprone-unused-return-value`, `cppcoreguidelines-narrowing-conversions` | POSIX return conventions, ignored errors (configure checked functions), narrowing conversions |
 | 31 — Security (mandatory) | `bugprone-sizeof-expression`, `bugprone-suspicious-memset-usage`, `bugprone-undefined-memory-manipulation` | Buffer sizes and unsafe memory operations |
 | 32 — Service maintenance (mandatory) | `bugprone-exception-escape`, `bugprone-unused-raii`, `concurrency-mt-unsafe` | Exception boundaries, resource lifetimes, unsafe library calls |
-| 33 — Architecture | `misc-include-cleaner`, `misc-header-include-cycle`, `misc-definitions-in-headers`, `modernize-use-override` | Include hygiene, cycles, header definitions and virtual interfaces |
+| 33 — Architecture (mandatory) | `misc-include-cleaner`, `misc-header-include-cycle`, `misc-definitions-in-headers`, `modernize-use-override` | Include hygiene, cycles, header definitions and virtual interfaces |
 | 34 — Release review | `performance-unnecessary-value-param`, `performance-unnecessary-copy-initialization`, `performance-for-range-copy` | Candidate copies to review against measurements before changing behavior |
 
-Review these checks with Clang 18; report-only trials before making a new
-check mandatory. Do not blanket-enable groups or apply automatic fixes.
+For stage 33, the Clang 18 trial identified missing direct dependencies
+and unused includes. It also suggested private headers for symbols already
+available through public APIs such as `<chrono>` and `<sys/socket.h>`.
+[.clang-tidy](.clang-tidy) excludes those six system provider paths under
+`/usr/include` from `misc-include-cleaner` only. All project sources and
+headers in the scope above remain eligible.
+
+Review new checks with Clang 18 in report-only trials before making them
+mandatory. Do not blanket-enable groups or apply automatic fixes.
 Intentional POSIX casts, wire-format conversions and RAII must be reviewed
 in context. Performance changes require measurements. Keep runtime tests
 and format checks on tests; exclusion applies only to static analysis.
@@ -868,10 +822,11 @@ make monitoring-test
 
 The active file and archived segments contain consecutive 32-byte wire frames,
 including each frame's protocol header, with no extra file header or separators.
-The reader validates each frame and appends its original bytes before printing
-the telemetry log. Restarting the server with the same path preserves complete
-frames and resumes appending, rotating before the next append if needed. New
-files are created with mode `0640`, subject to the process umask.
+The Reader validates each frame and stages its original bytes. A record can
+appear in the log before the batch reaches `write()`. Restarting the server
+with the same path preserves complete frames and resumes appending, rotating
+before the next append if needed. New files are created with mode `0640`,
+subject to the process umask.
 
 ### Configuration and rotation
 
@@ -1071,8 +1026,8 @@ Catch2 v3.8.1 during configuration, which requires network access. Configure wit
 The test suite includes Catch2 cases, process and threaded smoke tests,
 and Python benchmark harness checks. CTest runs the native C++20 multiclient
 TCP tests in both Reader modes regardless of Python availability.
-Coverage gaps still include merged child-state notifications, unexpected parent
-death, and unread-frame preservation during paused disconnects.
+Failure tests exercise coalesced child-state notifications and parent death.
+Server socket tests cover unread frames during a paused disconnect.
 
 The Bash smoke test sends a fragmented binary frame followed by another frame,
 checks decoded reader output, then terminates the reader to verify that the parent
@@ -1107,29 +1062,30 @@ is terminated instead of remaining indefinitely blocked on `eventfd`.
 **This is an emergency containment mechanism, not a durability guarantee:**
 a killed Reader can lose data not yet synced to the filesystem.
 
-On normal process-mode shutdown, the Server closes the producer, wakes
-Reader and waits for its final flush/sync. Waiting for the Reader is
-now bounded at 10 seconds; on timeout, the parent sends `SIGKILL`,
-tries to reap the child for up to another 2 seconds, then returns failure.
-A Reader stuck in uninterruptible kernel I/O may remain unreaped until
-that I/O resolves; the Server must not block indefinitely on it.
-The 10-second bound is a failure policy, not a guarantee of successful
-storage synchronization. A slow or stalled disk could trigger it.
+On normal shutdown, Server closes client sockets and waits for the ring to
+drain. A stalled Reader with queued data can delay this step indefinitely
+without external supervision. After Server returns, main closes the producer,
+wakes Reader and starts a 10-second wait for child exit. On timeout it sends
+`SIGKILL`, tries to reap the child for up to another 2 seconds and returns
+failure. Uninterruptible kernel I/O may prevent prompt reaping. A slow disk
+can trigger this timeout before synchronization completes.
 The experimental `--reader-mode thread` still uses `std::jthread::join()`
 and does **not** have an equivalent hard timeout; forcefully cancelling
 an arbitrary C++ thread would be unsafe.
 
-The C++20 `tests/process_failure.cpp` harness runs five scenarios,
-each with a temporary data directory, an ephemeral TCP port, a bounded
-wait, and process-group cleanup on failure:
+The C++20 [process failure harness](tests/process_failure.cpp) runs six
+scenarios. Each uses a temporary data directory, an ephemeral TCP port,
+a bounded wait and process-group cleanup on failure.
 
-- `reader-killed`: kill Reader with SIGKILL, ensure Server fails;
-- `parent-killed`: kill Server with SIGKILL, ensure Reader no longer
-  runs (a zombie awaiting reaping by the container's init is acceptable);
-- `stopped-reader-timeout`: stop Reader with SIGSTOP, request SIGTERM
-  and check bounded failure instead of an infinite `waitpid()`;
-- `graceful-process` / `graceful-thread`: transmit 256 frames, shut
-  down cleanly, and verify byte-exact persisted records and Reader EOF.
+- `reader-killed` sends SIGKILL to Reader and checks that Server fails.
+- `coalesced-reader-exit` stops Server while Reader stops and dies, then
+  verifies that Server detects the exit on resuming.
+- `parent-killed` kills Server and checks that Reader no longer runs.
+  A zombie awaiting reaping by the container's init is acceptable.
+- `stopped-reader-timeout` stops an idle Reader with an empty ring, requests
+  shutdown and checks the timeout in the final child wait.
+- `graceful-process` and `graceful-thread` each transmit 256 frames, shut
+  down cleanly and verify byte-exact persisted records and Reader EOF.
 
 ```bash
 make process-failure-test
