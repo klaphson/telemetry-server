@@ -1,9 +1,8 @@
 # Telemetry server architecture
 
-**What survives a restart if the Server has accepted 64 frames?** The answer
-depends on where the Reader got to. The Server counts a frame as accepted
-when it publishes it to shared memory. Only the Reader writes files. TLRY v1
-gives the sender no application-level acknowledgement.
+The Server counts a frame as accepted when it publishes it to shared
+memory. Only the Reader writes files. The [64-frame example](#what-survives-a-restart)
+shows how much data can still be waiting for a sync after the queue empties.
 
 ## Follow one frame
 
@@ -19,56 +18,32 @@ flowchart TD
     R -.->|"spaceReadyFd"| S
 ```
 
-Solid arrows trace data. Dashed arrows wake the other side. The same 32 bytes
-travel through TCP, the ring and the file. The file has no outer header,
-separators or connection identifiers.
-
-The first record in the [monitoring test](../tests/monitoring_metrics.cpp)
-has sensor 44, metric 7, timestamp 1 ns and value 44.0. All multibyte fields
-use big-endian order.
-
-| Byte range | TLRY v1 field | Bytes in this record |
-| --- | --- | --- |
-| 0–3 | Magic | `54 4c 52 59` |
-| 4–5 | Version | `00 01` |
-| 6–7 | Frame length including header | `00 20` |
-| 8–11 | Sensor ID | `00 00 00 2c` |
-| 12–15 | Metric ID | `00 00 00 07` |
-| 16–23 | Timestamp in nanoseconds | `00 00 00 00 00 00 00 01` |
-| 24–31 | IEEE 754 binary64 value | `40 46 00 00 00 00 00 00` |
+Solid arrows trace the original [32-byte frame](protocol.md) from TCP to
+disk. Dashed arrows indicate wakeups.
 
 1. [Server::readClient](../Server/src/Server.cpp) appends each `recv()` result
    to that socket's [Buffer](../Server/include/Buffer.hpp). If a read returns
    13 bytes and the next returns 51, the first publishes nothing and the
-   second can publish two complete frames. Other clients have independent
-   buffers.
-2. [telemetry::protocol::decode](../Protocol/src/TelemetryCodec.cpp) checks the actual
-   length, magic, version and declared length, in that order. The first
-   malformed frame ends processing for that connection. Given valid A,
-   malformed B and valid C together, Server publishes A, closes the client
-   and discards B and C. An incomplete tail at EOF is logged separately.
-3. Server publishes the valid prefix in one ring operation. It preserves
-   order within a connection. Across clients, the event loop determines
-   publication order. There is no timestamp sort or deduplication.
-4. [Reader::run](../Reader/src/Reader.cpp) copies a batch out of the ring,
-   decodes each frame again and stages the original bytes for storage.
-   A corrupt IPC frame is a service failure. Reader first attempts to flush
-   the valid prefix it has staged.
-
-See the [codec API](../README.md#binary-telemetry-codec) for error codes and
-the [security model](security.md) for trust boundaries. A valid header
-establishes framing only. Any client can supply the sensor ID.
+   second can publish two complete frames. Server disconnects a client if
+   its pending input exceeds 64 KiB.
+2. Server checks complete frames with the [codec](protocol.md#codec-api)
+   and publishes the valid prefix in one ring operation. Given valid A,
+   malformed B and valid C together, Server publishes A, closes that
+   connection and discards B and C.
+3. [Reader::run](../Reader/src/Reader.cpp) copies a batch out of the ring,
+   decodes each frame again and buffers the original bytes for
+   [FileStore](storage.md). If an IPC frame is corrupt, Reader attempts
+   to write the valid prefix before reporting failure.
 
 ## Ownership and startup
 
-[main](../src/main.cpp) validates CLI settings through
-[Config](../Config/src/ConfigParser.cpp), blocks `SIGINT` and `SIGTERM`
-(also `SIGCHLD` in process mode), creates
-the mapping and two eventfds, then starts one Reader. The Server owns the
+[main](../src/main.cpp) validates [CLI settings](configuration.md) and blocks
+`SIGINT` and `SIGTERM` (also `SIGCHLD` in process mode). It creates the shared
+mapping and two eventfds, then starts one Reader. The Server owns the
 listener, epoll instance and client sockets. The Reader owns FileStore and
 its directory and file descriptors. Both borrow the ring and eventfds.
 
-| | Default `process` | Experimental `thread` |
+| Reader mode | Default `process` | Experimental `thread` |
 | --- | --- | --- |
 | Reader execution | Child after `fork()` in the same binary | `std::jthread` in the Server process |
 | Shared state | Inherited mapping and descriptors, separate private buffers | One address space, same queue protocol |
@@ -103,11 +78,9 @@ the wakeup even if Reader signals before Server registers it. Before
 uniquely identifies successful Reader startup. Server checks the rest of the
 current epoll batch for shutdown or failure before starting the listener.
 
-The [service unit](../packaging/systemd/telemetry-server.service) allows
-30 seconds for startup. A failed notification fails startup. Foreground
-runs without `NOTIFY_SOCKET` still wait for Reader. Once running, optional
-[heartbeat metrics](../README.md#monitoring-stage-28--initial-diagnostics)
-report suspected stalls. They never trigger a restart themselves.
+Foreground runs also wait for Reader. The [systemd unit](operations.md)
+requires the ready notification within 30 seconds. Once running, optional
+[heartbeat metrics](operations.md#monitoring) report suspected stalls.
 
 ## Shared memory and flow control
 
@@ -120,6 +93,9 @@ The anonymous `MAP_SHARED` mapping contains **131,072 slots × 32 bytes**
 plus metadata. The two sides use lock-free atomics on the supported Linux
 platform. The indices count frames. Only the slot address wraps modulo
 capacity. A batch that crosses the end of the array takes two copies.
+The [batch API](../Ipc/include/SharedRingBuffer.hpp) takes nonempty spans
+of whole frames. `tryPushBatch()` and `tryPopBatch()` return the number of
+frames transferred, which can be smaller than requested or zero.
 
 | Owner | Operation | What the other side can do next |
 | --- | --- | --- |
@@ -149,7 +125,7 @@ flowchart TD
     F -->|"Final sync and Reader exit"| E["Collect result"]
 ```
 
-The gap between thresholds prevents rapid switching. During a pause Server
+The gap between thresholds prevents rapid switching. During a pause, Server
 disables listener reads and removes client descriptors from epoll, keeping
 their sockets open. This preserves unread data if a peer half-closes.
 Resumption can occur well below 1 MiB because Reader announces space after
@@ -158,12 +134,11 @@ Reader for any published prefix and fails the service.
 
 ## What survives a restart?
 
-Reproduce the 64-frame example from the repository root with a test build.
-The environment variable makes the harness print captured child logs.
+Run the [monitoring test](../tests/monitoring_metrics.cpp) from the repository
+root. The environment variable makes the harness print captured child logs.
 
 ```bash
-cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --target telemetry-server telemetry-monitoring-test
+make build
 TELEMETRY_SANITIZER_CAPTURE=1 ctest --test-dir build -V --no-tests=error \
     -R '^telemetry_monitoring_(process|thread)$'
 ```
@@ -187,17 +162,9 @@ The test also compares every output byte with the encoded input.
 - **Synced** counts new bytes covered by successful `fdatasync()` calls.
   This relies on the filesystem and storage device honoring that request.
 
-[FileStore](../Storage/src/FileStore.cpp) splits batches at whole-frame
-boundaries for syncing and rotation. A full 64 MiB segment rotates before
-the next append. FileStore syncs and closes the old file, renames it, syncs
-the directory, creates the next active file and syncs the directory again.
-Setting `--sync-bytes 0` disables the byte threshold. Rotation and clean EOF
-still sync. See [storage settings](../README.md#configuration-and-rotation).
-
-On restart, recovery checks the active inode and trims only the incomplete
-tail. A 2,065-byte file becomes 2,048 bytes after truncation and sync.
-Recovery cannot detect corruption inside a complete frame, replay lost IPC
-data or identify duplicates from a retry. Archives stay untouched.
+If a crash leaves another 17 bytes in the file, [recovery](storage.md#restart-and-failures)
+trims the 2,065-byte file back to 2,048 bytes and syncs it. TLRY provides
+no application acknowledgement to tell a sender which frames survived.
 
 ## Shutdown and failure paths
 
@@ -209,7 +176,8 @@ syncs the file and reports EOF on success. Main also checks Reader's result.
 
 If a single signal batch contains a shutdown request and Reader termination,
 Server reports failure. Stop and continue notifications alone leave the
-service running.
+service running. In process mode the child requests `SIGKILL` on parent
+death with `PR_SET_PDEATHSIG`, then checks that its parent is still alive.
 
 **The 10-second process timeout begins after Server returns.** Consider two
 cases with a Reader suspended by `SIGSTOP` when Server receives `SIGTERM`.
@@ -223,7 +191,7 @@ cases with a Reader suspended by `SIGSTOP` when Server receives `SIGTERM`.
   lets it consume the frame and complete the normal shutdown sequence.
 
 Thread mode has no timed join. The systemd unit applies its own 30-second
-stop timeout. Forced termination can lose queued or staged data.
+stop timeout. Forced termination can lose queued or buffered data.
 
 | Event | Observable outcome | CTest example |
 | --- | --- | --- |
@@ -235,7 +203,6 @@ stop timeout. Forced termination can lose queued or staged data.
 | Server dies in process mode | Linux delivers the configured parent-death signal to Reader. | `telemetry_process_failure_parent-killed` |
 | Crash during a burst | Restart keeps the aligned file prefix. Missing frames need sender-side handling. | `telemetry_crash_restart_process` |
 
-Run the [failure tests](../README.md#process-lifetime-and-fault-injection-stage-26)
-and [crash tests](../README.md#crash-and-restart-under-load-stage-295) in an
-isolated test environment. They kill test processes and check surviving bytes.
-Power loss and physical storage faults are outside their scope.
+Run the [failure and recovery tests](development.md#failure-and-recovery-tests)
+in an isolated test environment. They kill test processes and check surviving
+bytes. Power loss and physical storage faults are outside their scope.
