@@ -295,6 +295,18 @@ class ServerProcess
         }
         fail("server startup timeout");
     }
+    void waitForLog(std::string_view message)
+    {
+        const auto deadline = Clock::now() + 3s;
+        while (Clock::now() < deadline) {
+            if (logContents(m_logPath).find(message) != std::string::npos) {
+                return;
+            }
+            require(running(), "server exited while waiting for " + std::string(message));
+            std::this_thread::sleep_for(20ms);
+        }
+        fail("timed out waiting for " + std::string(message));
+    }
     void stopGracefully()
     {
         require(running(), "server exited before graceful shutdown");
@@ -432,16 +444,53 @@ void runFailureCase(const fs::path &binary, std::string_view scenario)
                 (void)kill(child, SIGKILL);
                 fail("orphan Reader is still running after parent death");
             }
-        } else if (scenario == "stopped-reader-timeout") {
+        } else if (scenario == "stopped-reader-timeout" || scenario == "queued-reader-timeout" ||
+                   scenario == "queued-reader-resume") {
             const pid_t child = readerPid(process.pid());
             require(kill(child, SIGSTOP) == 0, "cannot suspend Reader");
-            std::this_thread::sleep_for(100ms);
-            process.sendSignal(SIGTERM);
-            const int status = process.waitExit(15s);
-            require(WIFEXITED(status) && WEXITSTATUS(status) != EXIT_SUCCESS,
-                    "Server returned success despite a Reader timeout");
-            require(logContents(log).find("reader shutdown timeout") != std::string::npos,
-                    "Reader timeout was not logged");
+            process.waitForLog("[server] reader stopped signal=");
+            const bool queued = scenario != "stopped-reader-timeout";
+            const Frame frame = record(55, 1);
+            if (queued) {
+                {
+                    auto socket = connectClient(port);
+                    sendAll(socket.get(), frame);
+                }
+                // Wait for Server to process the frame and peer EOF before stopping ingress.
+                process.waitForLog("[server] client disconnected fd=");
+                require(fs::file_size(data) == 0, "suspended Reader wrote data");
+            }
+
+            if (scenario == "queued-reader-resume") {
+                process.sendSignal(SIGINT);
+                process.waitForLog("[server] stopped accepting clients");
+                require(kill(child, SIGCONT) == 0, "cannot resume Reader");
+                const int status = process.waitExit(6s);
+                require(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS,
+                        "Server failed after Reader resumed");
+                require(logContents(log).find("[reader] EOF") != std::string::npos,
+                        "resumed Reader did not reach EOF");
+                const auto stored = readFile(data);
+                require(stored.size() == frame.size() &&
+                            std::memcmp(stored.data(), frame.data(), frame.size()) == 0,
+                        "queued frame was lost or corrupted during shutdown");
+            } else {
+                const auto start = Clock::now();
+                process.sendSignal(SIGTERM);
+                const int status = process.waitExit(15s);
+                require(Clock::now() - start >= 9s, "Server cut the Reader grace period short");
+                require(WIFEXITED(status) && WEXITSTATUS(status) != EXIT_SUCCESS,
+                        "Server returned success despite a Reader timeout");
+                const auto logs = logContents(log);
+                require(logs.find("reader shutdown timeout") != std::string::npos,
+                        "Reader timeout was not logged");
+                const auto pending = std::to_string(queued ? frame.size() : 0);
+                require(logs.find("ring_pending_bytes=" + pending + "\n") != std::string::npos,
+                        "incorrect queue depth at timeout");
+                require(logs.find("[reader] EOF") == std::string::npos,
+                        "timed-out Reader reported EOF");
+                require(readerStopped(child), "Reader still running after timeout");
+            }
         } else if (scenario == "graceful-process" || scenario == "graceful-thread") {
             constexpr std::size_t frames = 256;
             {
@@ -484,6 +533,7 @@ int main(int argc, char* argv[])
         if (argc != 4 || std::string_view(argv[2]) != "--scenario") {
             std::cerr << "Usage: telemetry-process-failure-test SERVER --scenario "
                          "reader-killed|coalesced-reader-exit|parent-killed|stopped-reader-timeout|"
+                         "queued-reader-timeout|queued-reader-resume|"
                          "graceful-process|graceful-thread\n";
             return 2;
         }

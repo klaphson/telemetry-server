@@ -119,10 +119,11 @@ amount of work.
 flowchart TD
     A["Accept and read"] -->|"At least 3 MiB queued"| P["Pause all clients"]
     P -->|"Space notification and at most 1 MiB queued"| A
-    A -->|"SIGINT or SIGTERM"| D["Close sockets and drain ring"]
+    A -->|"SIGINT or SIGTERM"| D["Close listener and clients"]
     P -->|"SIGINT or SIGTERM"| D
-    D -->|"Ring empty"| F["Close producer and wake Reader"]
-    F -->|"Final sync and Reader exit"| E["Collect result"]
+    D --> F["Close producer and wake Reader"]
+    F --> R["Reader drains ring and syncs file"]
+    R -->|"Reader exits"| E["Collect result"]
 ```
 
 The gap between thresholds prevents rapid switching. During a pause, Server
@@ -168,30 +169,29 @@ no application acknowledgement to tell a sender which frames survived.
 
 ## Shutdown and failure paths
 
-On `SIGINT` or `SIGTERM`, Server stops accepting and closes clients.
-Only frames already published enter the drain. Unread TCP bytes and partial
-client buffers can be lost. Once Server returns, main closes the producer
-and wakes Reader. Reader checks for both producer closure and an empty ring,
-syncs the file and reports EOF on success. Main also checks Reader's result.
+On `SIGINT` or `SIGTERM`, Server closes the listener and clients, then returns
+even if frames remain in the ring. Unread TCP bytes and partial client buffers
+can be lost. Main closes the producer and wakes Reader. Reader drains published
+frames, flushes the last batch and checks for both producer closure and an
+empty ring before the final sync. It reports EOF on success. Main checks
+Reader's result. The last Server metric can still show queued bytes while
+Reader finishes.
 
 If a single signal batch contains a shutdown request and Reader termination,
 Server reports failure. Stop and continue notifications alone leave the
 service running. In process mode the child requests `SIGKILL` on parent
 death with `PR_SET_PDEATHSIG`, then checks that its parent is still alive.
 
-**The 10-second process timeout begins after Server returns.** Consider two
-cases with a Reader suspended by `SIGSTOP` when Server receives `SIGTERM`.
-
-- **Empty ring.** Server can return immediately. After the wait expires,
-  main sends `SIGKILL` and spends up to another two seconds trying to reap
-  the child. The [stopped-reader-timeout test](../tests/process_failure.cpp)
-  covers this case.
-- **One queued frame.** Server stays in the drain phase. The child wait
-  has yet to begin, even after 10 seconds. Resuming Reader with `SIGCONT`
-  lets it consume the frame and complete the normal shutdown sequence.
+**Process mode gives Reader 10 seconds to finish** once main starts waiting
+for the child. Draining the queue, flushing, syncing and exiting share this
+deadline. If Reader resumes in time, shutdown can still succeed. On timeout,
+main logs `ring_pending_bytes`, sends `SIGKILL`, spends up to two more
+seconds trying to reap the child and returns failure. Forced termination can
+lose data. The queue count excludes bytes already in Reader's buffers or
+awaiting sync.
 
 Thread mode has no timed join. The systemd unit applies its own 30-second
-stop timeout. Forced termination can lose queued or buffered data.
+stop timeout.
 
 | Event | Observable outcome | CTest example |
 | --- | --- | --- |
@@ -199,6 +199,8 @@ stop timeout. Forced termination can lose queued or buffered data.
 | Invalid TCP header | Only the offending connection closes. Valid prefix survives. | `telemetry_protocol_ingress_thread` |
 | Write stops after 16 bytes | Reader reports a storage error and the service fails. | `telemetry_monitoring_write_failure_process` |
 | Reader stops and resumes | Heartbeat can report a stall and recover. | `telemetry_monitoring_watchdog` |
+| Reader stays suspended during shutdown | Server fails after the timeout with an empty or nonempty queue. | `telemetry_process_failure_stopped-reader-timeout`, `telemetry_process_failure_queued-reader-timeout` |
+| Reader resumes during shutdown | The queued frame reaches the file intact and Reader reports EOF. | `telemetry_process_failure_queued-reader-resume` |
 | Reader stops and dies before Server handles SIGCHLD | Server detects the exit even if signals coalesce. | `telemetry_process_failure_coalesced-reader-exit` |
 | Server dies in process mode | Linux delivers the configured parent-death signal to Reader. | `telemetry_process_failure_parent-killed` |
 | Crash during a burst | Restart keeps the aligned file prefix. Missing frames need sender-side handling. | `telemetry_crash_restart_process` |

@@ -100,7 +100,7 @@ if(BUILD_TESTING)
         Protocol telemetry_build_options Threads::Threads)
     foreach(failure_case IN ITEMS
             reader-killed coalesced-reader-exit parent-killed stopped-reader-timeout
-            graceful-process graceful-thread)
+            queued-reader-timeout queued-reader-resume graceful-process graceful-thread)
         add_test(NAME telemetry_process_failure_${failure_case}
             COMMAND $<TARGET_FILE:telemetry-process-failure-test>
                 $<TARGET_FILE:telemetry-server> --scenario ${failure_case})
