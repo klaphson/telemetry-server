@@ -1,5 +1,4 @@
-// Linux integration test: genuine ENOSPC on an isolated, size-limited tmpfs.
-// Never fill a shared filesystem, /dev/shm, or the regular development volume.
+// Run only on an isolated, size-limited tmpfs. The test fills the filesystem.
 #include "FileStore.hpp"
 #include "TelemetryCodec.hpp"
 
@@ -96,8 +95,7 @@ class TemporaryDirectory
     fs::path m_path;
 };
 
-// Mount namespaces are private to this test process. Destroy the mount
-// before its TemporaryDirectory; any failure path unwinds both RAII objects.
+// Unmount before TemporaryDirectory removes the mount point.
 class IsolatedTmpfs
 {
   public:
@@ -155,9 +153,7 @@ class IsolatedTmpfs
     bool m_mounted = false;
 };
 
-// An explicit externally provided directory must itself be an empty,
-// dedicated tmpfs mount with a tightly limited capacity. Never accept
-// /dev/shm, /tmp, a bind mount of the ordinary data volume, or large tmpfs.
+// Accept only an empty, dedicated tmpfs with a bounded capacity.
 void validateExternalMount(const fs::path &path)
 {
     require(fs::is_directory(path), "ENOSPC directory is missing");
@@ -189,7 +185,6 @@ Frame frame(std::uint64_t sequence)
                                   .value = static_cast<double>(sequence)});
 }
 
-// Fill only the private 512 KiB tmpfs; the filler is released before restart.
 void exhaustSpace(const fs::path &path)
 {
     Descriptor filler(open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
@@ -229,8 +224,7 @@ void exerciseEnospc(const fs::path &directory)
 
         exhaustSpace(fillerPath);
         const bool appended = store.appendFrames(std::as_bytes(std::span{batch}));
-        // The filler already observed a real ENOSPC. FileStore reports the
-        // failing write via a bool; it does not guarantee preserving errno.
+        // The filler confirms ENOSPC. FileStore makes no guarantee about errno.
         require(!appended, "FileStore silently accepted a write on a full filesystem");
     }
 
@@ -239,8 +233,7 @@ void exerciseEnospc(const fs::path &directory)
     require(sizeBeforeRecovery < (batchFrames + 1) * kFrameSize,
             "full batch unexpectedly persisted despite ENOSPC");
 
-    // Reclaim only our own filler, then restart storage. Incomplete trailing
-    // bytes may be removed; every preceding complete frame must be preserved.
+    // Free the filler before recovery. Every complete frame must survive.
     require(fs::remove(fillerPath), "could not release filler bytes");
     const std::uint64_t survivingFrames = sizeBeforeRecovery / kFrameSize;
     {

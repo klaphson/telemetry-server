@@ -91,8 +91,7 @@ bool FileStore::appendFrames(std::span<const std::byte> frames)
 
     std::size_t offset = 0;
     while (offset < frames.size()) {
-        // A full segment remains active until another frame is appended.
-        // Rotate before writing the first frame that exceeds the limit.
+        // Keep a full segment active until the next append.
         if (m_currentSize >= m_config.maxSegmentBytes) {
             if (!rotate()) {
                 return false;
@@ -102,8 +101,7 @@ bool FileStore::appendFrames(std::span<const std::byte> frames)
         const std::size_t remainingSegmentBytes = m_config.maxSegmentBytes - m_currentSize;
         std::size_t chunkBytes = std::min(frames.size() - offset, remainingSegmentBytes);
 
-        // Preserve the original frame-level fdatasync cadence. The threshold
-        // may be unaligned, so round up to the next complete frame.
+        // Round the sync threshold up to the next complete frame.
         if (m_config.syncEveryBytes != 0) {
             if (m_unsyncedBytes >= m_config.syncEveryBytes) {
                 if (!sync()) {
@@ -248,8 +246,7 @@ bool FileStore::openActiveFile()
 {
     bool created = false;
 
-    // Never follow the final symlink. Nonblocking open avoids waiting on a
-    // FIFO before fstat can reject it; it has no effect on regular file I/O.
+    // O_NOFOLLOW rejects final symlinks. O_NONBLOCK lets fstat() reject FIFOs without waiting.
     constexpr int flags = O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY;
     m_fd = openat(m_directoryFd, m_fileName.c_str(), flags | O_CREAT | O_EXCL, 0640);
 

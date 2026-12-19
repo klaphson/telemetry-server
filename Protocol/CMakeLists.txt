@@ -23,8 +23,7 @@ if(TELEMETRY_BUILD_LIBFUZZER)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "TELEMETRY_BUILD_LIBFUZZER requires Clang with libFuzzer")
     endif()
-    # Compile the actual codec into this target: linking the ordinary Protocol
-    # library would omit coverage instrumentation from its implementation.
+    # Compile the codec here so libFuzzer instruments its implementation.
     add_executable(telemetry-codec-libfuzzer
         test/TelemetryCodecFuzz.cpp src/TelemetryCodec.cpp)
     target_include_directories(telemetry-codec-libfuzzer PRIVATE include)

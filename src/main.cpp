@@ -56,7 +56,7 @@ bool blockManagedSignals(sigset_t &mask, bool processMode)
     return true;
 }
 
-// A stopped or wedged Reader must not make process-mode shutdown infinite.
+// The timeout applies only to the final child wait. Draining the ring can take longer.
 bool waitForReaderExit(pid_t readerPid, int &status)
 {
     using namespace std::chrono_literals;
@@ -80,8 +80,7 @@ bool waitForReaderExit(pid_t readerPid, int &status)
             if (kill(readerPid, SIGKILL) == -1 && errno != ESRCH) {
                 perror("kill timed-out reader");
             }
-            // SIGKILL cannot interrupt tasks stuck in uninterruptible I/O.
-            // Bound the reaping attempt too, rather than waiting forever.
+            // Bound the wait because uninterruptible I/O can delay even SIGKILL.
             const auto reapDeadline = std::chrono::steady_clock::now() + 2s;
             while (true) {
                 const pid_t reaped = waitpid(readerPid, &status, WNOHANG);
@@ -232,7 +231,6 @@ int main(int argc, char* argv[], char* envp[])
                                     .quiet = config.quiet,
                                     .statsIntervalMs = config.statsIntervalMs};
 
-    // Snapshot the Linux service environment before starting the Reader.
     constexpr std::string_view notifyKey = "NOTIFY_SOCKET=";
     std::string_view notifySocket;
     for (auto entry = envp; *entry != nullptr; ++entry) {
@@ -289,9 +287,8 @@ int main(int argc, char* argv[], char* envp[])
     }
 
     if (readerPid == 0) {
-        // Linux kills the process-mode Reader if its parent dies unexpectedly.
-        // SIGKILL is deliberately unmaskable: SIGTERM is blocked for signalfd.
-        // Recheck PPID to close the race between fork() and prctl().
+        // SIGTERM is blocked for signalfd, so use SIGKILL on parent death.
+        // Recheck the parent PID in case it changed between fork() and prctl().
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1) {
             perror("prctl(PR_SET_PDEATHSIG)");
             _exit(EXIT_FAILURE);
@@ -313,13 +310,9 @@ int main(int argc, char* argv[], char* envp[])
     if (signalFd == -1) {
         perror("signalfd");
 
-        // No server will produce any more frames.
         ring.closeProducer();
 
-        // Try to wake Reader for a graceful exit.
         if (!telemetry::ipc::notifyEvent(dataReadyFd)) {
-
-            // If wake-up fails, terminate the child.
             if (kill(readerPid, SIGKILL) == -1 && errno != ESRCH) {
                 perror("kill reader");
             }
@@ -336,16 +329,15 @@ int main(int argc, char* argv[], char* envp[])
     int serverResult =
         Server{serverConfig}.run(ring, dataReadyFd, spaceReadyFd, signalFd, readerPid);
 
-    // Tell Reader that no more frames will be produced.
+    // Publish closure before waking the Reader so it can observe EOF.
     ring.closeProducer();
 
-    // Wake Reader so it can drain remaining frames and exit.
     if (!telemetry::ipc::notifyEvent(dataReadyFd)) {
         std::cerr << "[main] failed to notify reader during shutdown\n";
 
         serverResult = EXIT_FAILURE;
 
-        // Emergency shutdown: Reader may be blocked in eventfd_read().
+        // Without a wakeup the Reader can remain blocked in eventfd_read().
         if (kill(readerPid, SIGKILL) == -1 && errno != ESRCH) {
             perror("kill reader");
         }

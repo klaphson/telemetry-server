@@ -17,7 +17,6 @@ docker compose version >/dev/null 2>&1 || docker_packages+=(docker-compose-plugi
 docker buildx version >/dev/null 2>&1 || docker_packages+=(docker-buildx-plugin)
 
 if ((${#docker_packages[@]})); then
-    # Existing containers may predate the Docker CLI installation in the image.
     source /etc/os-release
     install -m 0755 -d /etc/apt/keyrings
     curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -41,7 +40,6 @@ fi
 
 git config --global core.editor nano
 
-# Keep existing containers in sync with the Bash configuration used by new images.
 if ! cmp -s docker/bashrc "$HOME/.bashrc"; then
     install -m 0644 docker/bashrc "$HOME/.bashrc"
 fi

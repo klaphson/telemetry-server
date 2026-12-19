@@ -42,7 +42,6 @@ sanitizer-test: sanitizer-build
 fuzz-test: sanitizer-build
 	bash tests/run_sanitizers.sh build-sanitized -R '(^telemetry_codec_fuzz_|seeded stream fuzz)'
 
-# Optional separate Clang build; no Catch2 download or normal build changes.
 fuzz-build:
 	cmake -S . -B build-fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF -DTELEMETRY_BUILD_LIBFUZZER=ON
 	cmake --build build-fuzz --target telemetry-codec-libfuzzer

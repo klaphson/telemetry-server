@@ -348,8 +348,7 @@ pid_t readerPid(pid_t parent)
     return child;
 }
 
-// An orphan that is already a zombie is no longer executing. The test
-// deliberately does not wait for PID 1 to reap it.
+// A zombie has exited even if PID 1 has yet to reap it.
 bool readerStopped(pid_t pid)
 {
     std::ifstream input(fs::path("/proc") / std::to_string(pid) / "stat");
@@ -430,7 +429,7 @@ void runFailureCase(const fs::path &binary, std::string_view scenario)
                 std::this_thread::sleep_for(20ms);
             }
             if (!readerStopped(child)) {
-                (void)kill(child, SIGKILL); // Do not leak a Reader if implementation regresses.
+                (void)kill(child, SIGKILL);
                 fail("orphan Reader is still running after parent death");
             }
         } else if (scenario == "stopped-reader-timeout") {

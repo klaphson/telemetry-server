@@ -1,5 +1,3 @@
-// Bounded C++20 TCP integration tests for process and threaded Reader modes.
-// Production Server/Reader sources are not modified by this executable.
 #include "TelemetryCodec.hpp"
 
 #include <arpa/inet.h>
@@ -205,8 +203,7 @@ std::size_t verifyRecords(const fs::path &path,
     return static_cast<std::size_t>(expectedFrames);
 }
 
-// The active file is append-only in this test (no rotation). Scan only
-// new complete frames, and stop at the size observed when opening the file.
+// Scan only complete frames in this snapshot. The test file never rotates.
 bool scanForFrame(const fs::path &path, const Frame &frame, std::streamoff &offset)
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -236,11 +233,8 @@ bool scanForFrame(const fs::path &path, const Frame &frame, std::streamoff &offs
     return false;
 }
 
-// Bound the functional fairness workload, not production ingress. The hot
-// sender may have at most 8192 frames not yet observed in the output file.
-// Subtract ALL expected non-hot frames, even those not yet written, to obtain
-// a conservative lower bound on written hot frames. Final verification still
-// checks exact content, counts and per-sensor order; file size is not an ACK.
+// Subtract all frames expected from other clients, including pending ones,
+// to avoid overestimating the hot sender's progress.
 constexpr std::uint64_t kHotWindowFrames = 8192;
 constexpr std::uint64_t kHotBatchFrames = 128;
 
@@ -420,15 +414,13 @@ void sendClient(int socketFd, ClientSpec spec)
 
 void sendConcurrent(std::uint16_t port, const std::vector<ClientSpec> &specs)
 {
-    // Prepare all connections before creating workers so a failed connect
-    // cannot strand any worker indefinitely at the start barrier.
+    // Connect first so a failed connection cannot leave workers waiting.
     std::vector<Descriptor> connections;
     connections.reserve(specs.size());
     for (std::size_t i = 0; i < specs.size(); ++i) {
         connections.emplace_back(connectClient(port));
     }
-    // A one-shot launch gate cannot strand already-created workers if a
-    // later thread constructor throws. Publish launch before opening it.
+    // If thread creation fails, release waiting workers with launch still false.
     std::latch gate(1);
     bool launch = false;
     std::vector<std::exception_ptr> errors(specs.size());
@@ -504,9 +496,7 @@ class ServerProcess
         const pid_t pid = fork();
         require(pid >= 0, systemError("fork"));
         if (pid == 0) {
-            // CTest may kill this harness before its destructor runs.
-            // Production main already protects the process-mode Reader
-            // with its own parent-death signal.
+            // Terminate the Server if CTest kills the harness before cleanup.
             if (prctl(PR_SET_PDEATHSIG, SIGKILL) == -1 || getppid() != expectedParent ||
                 setsid() == -1) {
                 _exit(127);
@@ -672,8 +662,7 @@ void runMode(const fs::path &binary, std::string_view mode)
         sendClient(reconnect.get(), {206, 10, Behavior::Fast});
         expected[206] = 10;
 
-        // Include the one probe frame before starting the sender. Counting
-        // all non-hot frames gives conservative credit throughout the test.
+        // Include the probe in the sender's allowance from the start.
         std::uint64_t otherFrames = 1;
         for (const auto &[sensor, count] : expected) {
             (void)sensor;
@@ -786,8 +775,7 @@ void runMode(const fs::path &binary, std::string_view mode)
     }
 }
 
-// The server sends no application ACK. A bounded peer-close check confirms
-// that the connection was handled before opening the next one.
+// Wait for the peer to close before opening the next connection. TLRY has no ACK.
 void waitForPeerClose(int fd, bool allowReset, long timeoutSeconds = 5)
 {
     const timeval timeout{timeoutSeconds, 0};
@@ -828,7 +816,7 @@ void runProtocolMode(const fs::path &binary, std::string_view mode)
             const auto sensor = static_cast<std::uint32_t>(400 + split);
             const auto frame = record(sensor, 1);
             auto sock = connectClient(port);
-            // These are write boundaries, not guaranteed recv boundaries.
+            // TCP can merge or split these writes across recv() calls.
             sendAll(sock.get(), std::span{frame}.first(split));
             sendAll(sock.get(), std::span{frame}.subspan(split));
             finishClient(sock.get());
@@ -901,8 +889,7 @@ void runProtocolMode(const fs::path &binary, std::string_view mode)
     }
 }
 
-// Long scenarios are opt-in. Keep every generated stream finite and below
-// the default 64 MiB segment limit so the existing exact verifier applies.
+// Keep each workload below the rotation threshold so one file holds all records.
 constexpr unsigned kBurstFrames = 131072;
 constexpr unsigned kPauseFrames = 3 * 1024 * 1024 / kFrameSize;
 constexpr unsigned kSoakFramesPerClient = 4096;
@@ -933,8 +920,7 @@ void waitForLog(ServerProcess &server, const fs::path &path, std::string_view ma
     fail("missing log marker: " + std::string(marker));
 }
 
-// Report observations, not strict resource ceilings. Allocator caches and
-// transient descriptor activity make individual RSS/FD samples noisy.
+// RSS and descriptor counts fluctuate, so report samples without enforcing limits.
 void reportResources(pid_t pid, std::string_view role, unsigned round)
 {
     const auto proc = fs::path("/proc") / std::to_string(pid);
@@ -1007,8 +993,7 @@ void runLongMode(const fs::path &binary, std::string_view mode, std::string_view
                         sendAll(sock.get(), std::as_bytes(std::span{batch}));
                         started.store(true, std::memory_order_release);
                     }
-                    // Measure overlap with the actual sending phase, not
-                    // the later wait for the connection to close.
+                    // Exclude the wait for peer closure from the overlap measurement.
                     finished.store(true, std::memory_order_release);
                     finishClient(sock.get(), 60);
                 } catch (...) {
@@ -1041,14 +1026,11 @@ void runLongMode(const fs::path &binary, std::string_view mode, std::string_view
             }
             expected[801] = kBurstFrames;
             expected[802] = 1;
-            // Do not turn a finite burst into a claim of starvation freedom:
-            // a fast sender may finish before the probe is handled.
         } else if (scenario == "--backpressure") {
             require(mode == "process", "forced backpressure requires process Reader");
             std::cout << "phase=force_high_watermark frames=" << kPauseFrames << std::endl;
             require(kill(reader, SIGSTOP) == 0, systemError("stop Reader"));
-            // No client data has been sent yet. Observe the actual stopped state
-            // before filling the queue; kill(SIGSTOP) alone is asynchronous.
+            // SIGSTOP is asynchronous. Confirm the Reader has stopped before sending.
             const auto stopDeadline = Clock::now() + 10s;
             bool stopped = false;
             while (Clock::now() < stopDeadline && !stopped) {
@@ -1101,15 +1083,11 @@ void runLongMode(const fs::path &binary, std::string_view mode, std::string_view
                 if (mode == "process") {
                     reportResources(reader, "reader", round);
                 }
-                // A minimum one-second epoch makes the default soak last at
-                // least 16 seconds, without unbounded traffic or file growth.
                 std::this_thread::sleep_until(begin + 1s);
             }
         }
         verifyLongRun(server, dataPath, logPath, expected, scenario.substr(2), mode);
     } catch (...) {
-        // ServerProcess's existing destructor kills the process group on
-        // failure, including a stopped Reader.
         try {
             std::cerr << "Stress server log (" << mode << "):\n" << logContents(logPath) << '\n';
         } catch (...) {
@@ -1118,8 +1096,7 @@ void runLongMode(const fs::path &binary, std::string_view mode, std::string_view
     }
 }
 
-// Read complete metric lines only. A metric is an observation of successful
-// operations in one run, not a TCP acknowledgement or power-loss guarantee.
+// Ignore the last line until the writer finishes it.
 bool metricEquals(std::string_view logs, std::string_view tag, std::string_view key,
                   std::uint64_t expected)
 {
@@ -1208,9 +1185,7 @@ constexpr unsigned kCrashExtra = 128;
 constexpr unsigned kRestartFrames = 1024;
 constexpr std::uint64_t kCrashSyncBytes = kCrashBaseline * kFrameSize;
 
-// Verify every complete byte of the crash image before restarting. The
-// baseline was synced; the following stream may have a shorter prefix.
-// A final incomplete frame, if present, must match the next sent frame.
+// The synced prefix must survive. Any partial tail must match the next frame.
 std::size_t verifyCrashImage(std::span<const char> image, unsigned maxHotFrames)
 {
     const auto baselineBytes = kCrashBaseline * kFrameSize;
@@ -1232,8 +1207,7 @@ std::size_t verifyCrashImage(std::span<const char> image, unsigned maxHotFrames)
 void runCrashRestart(const fs::path &binary, std::string_view mode, bool killReader)
 {
     require(!killReader || mode == "process", "Reader-only crash requires process mode");
-    // Adopt a process-mode Reader after killing its parent, so the test
-    // can confirm its exit and reap it instead of relying on container PID 1.
+    // Adopt the orphaned Reader so the harness can verify its exit and reap it.
     require(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0, systemError("set child subreaper"));
     TemporaryDirectory directory("telemetry-crash-restart-");
     const auto dataPath = directory.path() / "records.bin";
@@ -1269,8 +1243,6 @@ void runCrashRestart(const fs::path &binary, std::string_view mode, bool killRea
                 require(fs::file_size(dataPath) == kCrashSyncBytes,
                         "stopped Reader unexpectedly wrote queued frames");
             } else {
-                // Keep the connection open and submit another batch plus an
-                // incomplete frame just before killing the entire process.
                 std::array<Frame, kCrashExtra> extra{};
                 for (std::size_t index = 0; index < extra.size(); ++index) {
                     extra[index] = record(902, kCrashQueued + index + 1);
@@ -1311,8 +1283,7 @@ void runCrashRestart(const fs::path &binary, std::string_view mode, bool killRea
                   << " hot_not_in_complete_image=" << maxHot - survivingHot
                   << " partial_tail_bytes=" << image.size() % kFrameSize << std::endl;
 
-        // A natural short write is not guaranteed by SIGKILL. If the file
-        // is aligned, explicitly inject a synthetic torn tail while offline.
+        // SIGKILL can leave an aligned file. Add a partial tail to exercise recovery.
         const auto completeBytes = image.size() - image.size() % kFrameSize;
         if (image.size() == completeBytes) {
             const auto tail = record(902, survivingHot + 1);
@@ -1327,7 +1298,6 @@ void runCrashRestart(const fs::path &binary, std::string_view mode, bool killRea
         image.resize(completeBytes);
 
         {
-            // Reuse the same port and file; the old instance must be gone.
             ServerProcess server(binary, mode, port, dataPath, restartLog, 100, kCrashSyncBytes);
             server.waitReady();
             require(fs::file_size(dataPath) == completeBytes, "restart did not truncate tail");

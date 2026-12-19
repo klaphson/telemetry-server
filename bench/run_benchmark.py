@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end Linux TCP benchmark, using inotify instead of timed file polling."""
+"""Measure end-to-end TCP throughput and verify persisted telemetry frames."""
 
 import argparse
 import csv
@@ -87,10 +87,7 @@ def await_file_size(path, size, watcher, server, timeout=120):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"frames not fully written: expected={size}, actual={actual} bytes")
-        # inotify notifications may not be forwarded reliably by host-mounted
-        # filesystems (e.g. Docker Desktop VirtioFS). Poll the actual file
-        # size at most every 100 ms even without an event. When inotify works,
-        # it still wakes this loop immediately.
+        # Recheck file size periodically because host mounts can drop inotify events.
         readable, _, _ = select.select([watcher], [], [], min(remaining, 0.1))
         if readable:
             try:
@@ -100,7 +97,6 @@ def await_file_size(path, size, watcher, server, timeout=120):
 
 
 def await_exit(proc, timeout=20):
-    # pidfd becomes readable as soon as Linux reports process termination.
     if hasattr(os, "pidfd_open"):
         fd = os.pidfd_open(proc.pid)
         try:
@@ -133,7 +129,6 @@ def run_once(frames, batch, port, server_binary, sender_binary, reader_mode="pro
                 proc = subprocess.Popen(
                     command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
                 )
-                # Startup happens before the timed interval.
                 deadline = time.monotonic() + 10
                 while True:
                     logs = log_path.read_text(errors="replace")
@@ -159,7 +154,7 @@ def run_once(frames, batch, port, server_binary, sender_binary, reader_mode="pro
 
             if "[reader] EOF" not in log_path.read_text(errors="replace"):
                 raise RuntimeError("Reader did not report a graceful EOF")
-            # Verification is deliberately OUTSIDE the timed measurement.
+            # Exclude verification from the timed workload.
             verify_file(data, frames)
             successful = True
             return {
@@ -178,8 +173,7 @@ def run_once(frames, batch, port, server_binary, sender_binary, reader_mode="pro
             os.close(watcher)
             if proc is not None:
                 if not successful:
-                    # The Reader can outlive an unexpectedly exited Server.
-                    # A dedicated session makes it possible to stop both.
+                    # Clean up the entire process group even if the Server has already exited.
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:

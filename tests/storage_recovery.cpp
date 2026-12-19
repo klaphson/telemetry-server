@@ -1,4 +1,3 @@
-// Stage 27: deterministic Linux storage restart and write-failure scenarios.
 #include "FileStore.hpp"
 #include "TelemetryCodec.hpp"
 
@@ -227,7 +226,6 @@ int childRunsIntoFileLimit(const fs::path &path)
     }
     std::array<Frame, 3> records{frame(1), frame(2), frame(3)};
     const auto batch = std::as_bytes(std::span{records});
-    // A partial write followed by EFBIG must be reported, not accepted.
     return store.appendFrames(batch) ? 4 : 0;
 }
 
@@ -319,7 +317,7 @@ void storagePathSafety()
     const std::array<std::uint64_t, 2> expected{1, 2};
     expectFrames(target, expected);
 
-    // Check new active and rotated segment permissions under a permissive umask.
+    // A permissive umask exposes the file mode requested by FileStore.
     const auto rotating = directory.file("rotating.bin");
     const mode_t previous = umask(0);
     {

@@ -1,4 +1,3 @@
-// Native C++20 end-to-end checks for opt-in Server ingress monitoring.
 #include "TelemetryCodec.hpp"
 
 #include <arpa/inet.h>
@@ -100,7 +99,7 @@ std::string readText(const fs::path &path)
     require(size >= 0, "could not determine file size");
     file.seekg(0);
     require(static_cast<bool>(file), "could not seek file");
-    // Read a snapshot: the Server can keep appending while we inspect its log.
+    // Limit the read to the current log size while the Server keeps writing.
     std::string result(static_cast<std::size_t>(size), '\0');
     file.read(result.data(), static_cast<std::streamsize>(size));
     require(!file.bad(), "file read failed");
@@ -134,8 +133,7 @@ class Child
         const std::string program = binary.string();
         const std::string dataArg = data.string();
         Fd logFd(open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600));
-        // A file-size limit applies to ALL regular files, including logs.
-        // For fault injection route diagnostics through a pipe to the test parent.
+        // Use a pipe because RLIMIT_FSIZE also applies to regular log files.
         int pipeFds[2]{-1, -1};
         if (limitFile) {
             require(pipe2(pipeFds, O_CLOEXEC) == 0, "log pipe failed");
@@ -221,7 +219,6 @@ class Child
         return m_pid;
     }
 
-    // Drain nonblocking pipe output from the size-limited child in the parent.
     void drainLog()
     {
         if (m_logPipe < 0) {
@@ -385,7 +382,6 @@ void run(const fs::path &binary, std::string_view mode)
             std::this_thread::sleep_for(20ms);
         }
         require(ready, "Server startup timeout");
-        // Both Reader modes must report heartbeat while no client sends data.
         const auto idleDeadline = Clock::now() + 5s;
         bool responsive = false;
         while (Clock::now() < idleDeadline) {

@@ -17,7 +17,6 @@ catch_discover_tests(
     PROPERTIES TIMEOUT 10
 )
 
-# Small reproducible campaigns also run under the strict sanitizer runner.
 add_executable(telemetry-codec-fuzz-test TelemetryCodecFuzz.cpp)
 target_link_libraries(telemetry-codec-fuzz-test PRIVATE Protocol telemetry_build_options)
 foreach(seed IN ITEMS 1 20261202)

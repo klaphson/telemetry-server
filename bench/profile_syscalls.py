@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Profile Server and Reader syscalls separately with strace -ff -T.
-
-Linux only. The traced run is for syscall counts, not throughput comparisons.
-"""
+"""Trace Server and Reader system calls separately with strace on Linux."""
 
 import argparse
 from collections import defaultdict
@@ -26,7 +23,6 @@ from run_benchmark import (
     watch_directory,
 )
 
-# Limit output size: tracing every syscall for 500,000 frames is very expensive.
 SYSCALLS = (
     "read,write,writev,pwrite64,recvfrom,recvmsg,sendto,sendmsg,"
     "epoll_wait,epoll_pwait,epoll_pwait2,fdatasync,fsync,accept4,eventfd2"
@@ -59,7 +55,7 @@ def parse_trace(path):
 
 
 def identify_processes(log):
-    """Return the PID pair printed by the real executable."""
+    """Return the Server and Reader PIDs in that order once both have logged."""
     server = STARTED_SERVER.search(log)
     reader = STARTED_READER.search(log)
     if not server or not reader:
@@ -68,7 +64,7 @@ def identify_processes(log):
 
 
 def wait_until_ready(log_path, server, timeout=30):
-    """Wait for startup WITHOUT strace: the application's fork is not traced."""
+    """Wait for the listener and Reader before attaching strace."""
     deadline = time.monotonic() + timeout
     while True:
         log = log_path.read_text(errors="replace")
@@ -99,7 +95,7 @@ def read_tracer_pid(pid):
 
 
 def wait_until_traced(pids, tracer, trace_log_path, timeout=10):
-    """Do not start the sender until strace has attached to BOTH processes."""
+    """Wait for strace to attach to both processes before sending frames."""
     deadline = time.monotonic() + timeout
     while True:
         owners = [read_tracer_pid(pid) for pid in pids]
@@ -153,9 +149,7 @@ def write_summary(output, pids):
 
 def run(frames, batch, port, output, server_binary, sender_binary, strace_binary, timeout=45):
     output.mkdir(parents=True, exist_ok=True)
-    # The trace logs stay under /workspace, but telemetry data must be
-    # written on the container's native Linux filesystem. Host-mounted
-    # VirtioFS may not forward inotify events back to the container.
+    # Keep telemetry separate from trace output so trace writes cannot wake the watcher.
     data_dir = Path(tempfile.mkdtemp(prefix="telemetry-strace-storage-"))
     for old in output.glob("trace.*"):
         if re.fullmatch(r"trace\.\d+", old.name):
@@ -175,7 +169,6 @@ def run(frames, batch, port, output, server_binary, sender_binary, strace_binary
         watcher = watch_directory(data_dir)
         print(f"Native Linux temporary storage: {data_dir}", flush=True)
         with log_path.open("wb") as log, trace_log_path.open("wb") as trace_log:
-            # Start both processes normally, without ptrace following fork().
             server = subprocess.Popen(
                 [str(server_binary), "--port", str(port), "--data-file", str(data_path), "--quiet"],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
@@ -183,8 +176,6 @@ def run(frames, batch, port, output, server_binary, sender_binary, strace_binary
             pids = wait_until_ready(log_path, server)
             print(f"Server PID={pids[0]}, Reader PID={pids[1]}", flush=True)
 
-            # Attach only after the Reader is running. This leaves the fork
-            # and child startup untraced, and trace.<PID> stays separate.
             tracer = subprocess.Popen(
                 [str(strace_binary), "-ff", "-T", "-s", "0", "-yy",
                  "-e", f"trace={SYSCALLS}", "-o", str(output / "trace"),
@@ -202,7 +193,6 @@ def run(frames, batch, port, output, server_binary, sender_binary, strace_binary
                 capture_output=True, text=True, check=True, timeout=90,
             )
             print(sender.stdout.strip(), flush=True)
-            # Do not poll the directory containing strace's own output.
             await_file_size(data_path, frames * FRAME.size, watcher, server,
                             timeout=timeout)
 
@@ -260,8 +250,6 @@ def run(frames, batch, port, output, server_binary, sender_binary, strace_binary
             tracer.wait()
         if server is not None:
             server.wait()
-        # Only temporary telemetry bytes are deleted. Raw strace traces,
-        # server.log, strace.log and any completed CSV stay in output.
         shutil.rmtree(data_dir)
 
 

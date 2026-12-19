@@ -49,7 +49,6 @@ struct SignalPipe {
 } // namespace
 
 // Control event ordering without delivering process-wide signals or forking children.
-// This fixture lives in its own executable, separate from the backpressure fixture.
 struct ServerTestAccess {
     static constexpr pid_t readerPid = 1234;
     using SignalState = Server::SignalState;

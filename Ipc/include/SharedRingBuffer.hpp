@@ -7,11 +7,8 @@
 #include <cstdint>
 #include <span>
 
-// Shared frame queue for exactly one producer and one consumer.
-// For use across processes, call create() before fork() and keep each inherited
-// mapping valid until that process has finished using it. The producer calls
-// tryPushBatch() and closeProducer(); the consumer calls tryPopBatch(). The caller manages
-// notifications, waiting, and process exit detection separately.
+// Exactly one producer and one consumer may use the ring. Create it before fork()
+// and keep each mapping alive while in use. Callers handle wakeups and process exits.
 class SharedRingBuffer
 {
   public:
@@ -41,10 +38,8 @@ class SharedRingBuffer
     [[nodiscard]]
     bool tryPop(std::span<std::byte> frame) noexcept;
 
-    // SPSC batch transfer: the span must hold a nonzero number of whole
-    // 32-byte frames. Return the number of FRAMES actually transferred.
-    // A full/empty ring may produce a partial batch or return zero.
-    // All transferred frames are published/released by one atomic store.
+    // Pass a nonempty span of whole frames. Each call returns the number of frames
+    // transferred, which can be less than requested or zero.
     [[nodiscard]]
     std::size_t tryPushBatch(std::span<const std::byte> frames) noexcept;
 
@@ -63,14 +58,13 @@ class SharedRingBuffer
     [[nodiscard]]
     bool full() const noexcept;
 
-    // Call after the final push. Queued frames remain available to the consumer;
-    // the caller must notify any waiting consumer separately.
+    // Close after the final push, then wake the consumer to drain any queued frames.
     void closeProducer() noexcept;
 
     [[nodiscard]]
     bool producerClosed() const noexcept;
 
-    // Diagnostic heartbeat: only the Reader publishes, the Server observes.
+    // Only the Reader advances the heartbeat.
     void publishReaderHeartbeat() noexcept;
 
     [[nodiscard]] std::uint64_t readerHeartbeat() const noexcept;

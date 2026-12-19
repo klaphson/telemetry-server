@@ -22,7 +22,6 @@ def main() -> int:
             ["git", "-C", str(root), "ls-files", "-z", "--",
              "*.cpp", "*.cc", "*.cxx", "*.c", "*.hpp", "*.hh", "*.hxx", "*.h"]
         ).decode().split("\0")
-        # Exclude test directories at any depth, not benchmark tools.
         paths = {
             Path(name) for name in tracked if name
             and not {"test", "tests"}.intersection(Path(name).parts[:-1])
@@ -40,7 +39,6 @@ def main() -> int:
         if missing:
             raise ValueError("missing compile commands:\n" + "\n".join(sorted(missing)))
 
-        # Match only tracked non-test headers, not entire module directories.
         header_filter = (
             "^(" + "|".join(re.escape(str(root / path)) for path in sorted(headers)) + ")$"
             if headers else "^$"

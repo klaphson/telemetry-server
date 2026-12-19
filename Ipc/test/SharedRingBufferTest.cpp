@@ -160,7 +160,7 @@ TEST_CASE("batch transfers preserve ordering and reject malformed spans", "[shar
     REQUIRE(ring.pendingFrames() == 1);
 
     Frame final{};
-    REQUIRE(ring.tryPop(final)); // scalar API still inter-operates
+    REQUIRE(ring.tryPop(final));
     REQUIRE(final == expected[2]);
     REQUIRE(ring.tryPopBatch(first) == 0);
     REQUIRE(ring.empty());

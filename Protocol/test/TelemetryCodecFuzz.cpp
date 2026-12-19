@@ -17,7 +17,7 @@ namespace
 {
 using namespace telemetry::protocol;
 
-// Independent wire-format oracle, not encode() or the decoder's helpers.
+// Check the wire format independently of the production encoder and decoder.
 constexpr std::array<std::uint8_t, 8> header{0x54, 0x4c, 0x52, 0x59, 0, 1, 0, 32};
 
 std::uint64_t bigEndian(std::span<const std::byte> bytes)

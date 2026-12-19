@@ -178,8 +178,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
     bool running = true;
     bool ingressPaused = false;
 
-    // Opt-in periodic reporting. Counters describe accepted ingress into IPC,
-    // NOT records durably stored by the Reader.
+    // Count frames as accepted when published to the ring, before the Reader writes them.
     using Clock = std::chrono::steady_clock;
     const auto interval = std::chrono::milliseconds(m_config.statsIntervalMs);
     auto previousSample = Clock::now();
@@ -228,8 +227,7 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
         nextSample = now + interval;
     };
 
-    // Preserve completion polling for the threaded Reader. Otherwise epoll
-    // sleeps until the next metrics deadline or an actual event arrives.
+    // Poll the thread result as a fallback if the completion notification fails.
     const int readerPollTimeoutMs = readerCompletion != nullptr ? 250 : -1;
 
     while (running) {
@@ -470,15 +468,12 @@ bool Server::handleEvent(const epoll_event &event, int epollFd, int listenFd,
         }
     }
 
-    // During backpressure the client is intentionally absent from epoll.
-    // A previously returned event may still contain RDHUP/HUP: do not
-    // close the socket, since its receive buffer may contain unread frames.
+    // A stale hangup event can arrive while reads are paused. Keep unread bytes for resume.
     if (ingressPaused) {
         return true;
     }
 
-    // Without a pause, readClient() drains the socket until EAGAIN or EOF.
-    // An isolated hangup/error (without readable data) can be closed here.
+    // At this point readClient() has drained any readable data.
     if ((eventMask & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) != 0U) {
         if (m_clients.find(fd) != m_clients.end()) {
             removeClient(epollFd, fd);
@@ -490,8 +485,7 @@ bool Server::handleEvent(const epoll_event &event, int epollFd, int listenFd,
 
 bool Server::acceptClients(int epoll_fd, int listen_fd)
 {
-    // Level-triggered epoll reports a remaining backlog on the next dispatch.
-    // Bound attempts even when connections arrive faster than we reject them.
+    // Limit work per dispatch. Level-triggered epoll reports any remaining backlog.
     for (unsigned attempt = 0; attempt < kMaxAcceptAttempts; ++attempt) {
         sockaddr_in client_address{};
         socklen_t client_length = sizeof(client_address);
@@ -531,8 +525,7 @@ bool Server::acceptClients(int epoll_fd, int listen_fd)
             continue;
         }
 
-        // Fail closed on actual descriptor exhaustion instead of spinning
-        // on a permanently readable listener. Main performs normal cleanup.
+        // Retrying on a readable listener with no descriptors available would spin.
         if (errno == EMFILE || errno == ENFILE) {
             std::cerr << "[server] descriptor exhaustion during accept\n";
         }
@@ -563,7 +556,7 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
         if (bytesRead > 0) {
             const auto count = static_cast<std::size_t>(bytesRead);
 
-            // Publish once per recv() batch rather than once per frame.
+            // Coalesce Reader wakeups for all frames published by this recv().
             bool publishedAny = false;
             const auto notifyPublished = [&]() {
                 if (!publishedAny) {
@@ -585,8 +578,7 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
                 return true;
             }
 
-            // Validate every complete frame before publishing its contiguous
-            // prefix. Never put the malformed frame into shared memory.
+            // Only the valid prefix before the first malformed frame may enter the ring.
             const std::size_t availableFrames = client.inputBuffer.pendingBytes() / kFrameSize;
             std::size_t validFrames = 0;
             DecodeError invalidError = DecodeError::None;
@@ -622,9 +614,7 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
                 publishedAny = pushed != 0;
 
                 if (pushed != validFrames) {
-                    // Existing ingress thresholds leave 1 MiB of headroom.
-                    // An unexpectedly full ring is still a fatal error, not
-                    // silent data loss. Wake the reader for any accepted prefix.
+                    // Wake the Reader for any published prefix before failing the service.
                     if (!notifyPublished()) {
                         return false;
                     }
@@ -639,8 +629,6 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
 
             if (invalidError != DecodeError::None) {
                 ++m_protocolErrors;
-                // Publish the preceding valid frames before rejecting this
-                // client, preserving already accepted frames.
                 if (!notifyPublished()) {
                     return false;
                 }
@@ -650,7 +638,6 @@ bool Server::readClient(int epollFd, int clientFd, SharedRingBuffer &ring, int d
                 return true;
             }
 
-            // Wake the reader after publishing all frames from this recv().
             if (!notifyPublished()) {
                 return false;
             }
@@ -763,8 +750,8 @@ bool Server::handleSignalFd(int signalFd, pid_t readerPid, SignalState &signalSt
 
             if (info.ssi_signo == static_cast<std::uint32_t>(SIGCHLD)) {
 
-                // SIGCHLD notifications can coalesce. Inspect the reader's actual
-                // exit state without reaping it; main owns the final waitpid.
+                // SIGCHLD events can coalesce. Check for exit without reaping the child.
+                // The final waitpid() belongs to main.
                 if (readerPid > 0) {
                     siginfo_t childInfo{};
                     int result;
@@ -874,15 +861,12 @@ bool Server::updateIngressInterest(int epollFd, int listenFd, bool enabled) cons
         static_cast<void>(client);
 
         if (enabled) {
-            // An open peer may have sent FIN while paused. EPOLL_CTL_ADD
-            // immediately reports unread data (and EOF when reached).
+            // Re-register to receive pending data and any half-close during the pause.
             if (!addEpollFd(epollFd, clientFd, EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP)) {
                 return false;
             }
         } else {
-            // EPOLLHUP/EPOLLERR are reported even without EPOLLIN.
-            // Leaving the fd registered can spin epoll_wait() on a
-            // half-closed socket. DEL pauses reads without closing it.
+            // Masking EPOLLIN alone can leave epoll spinning on EPOLLHUP or EPOLLERR.
             if (!removeEpollFd(epollFd, clientFd)) {
                 return false;
             }

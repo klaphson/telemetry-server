@@ -77,8 +77,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
                << " sync_p95_us=" << syncLatency.percentile(95)
                << " sync_p99_us=" << syncLatency.percentile(99) << " status=" << status << '\n';
         logInfo() << report.str();
-        // Publish only after a normal running report. A final failure report
-        // must not make a failed Reader appear healthy.
+        // A final report must not make a failed Reader appear healthy.
         if (status == "running") {
             ring.publishReaderHeartbeat();
         }
@@ -99,9 +98,6 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
 
     logInfo() << "[reader] reading telemetry from shared memory\n";
 
-    // 2048 frames per 64 KiB write when the ring is sufficiently busy.
-    // Keep the staging buffer in the Reader; FileStore remains responsible
-    // for segment rotation and syncing the configured byte intervals.
     constexpr std::size_t writeBatchBytes = 64 * 1024;
     static_assert(writeBatchBytes % kFrameSize == 0);
     std::array<std::byte, writeBatchBytes> batch{};
@@ -119,8 +115,6 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
         return true;
     };
 
-    // IPC always uses batched transfers. The
-    // storage batch remains 64 KiB and keeps all durability boundaries.
     const auto processFrame = [&](std::span<const std::byte> frame) {
         const DecodeResult decoded = decode(frame);
 
@@ -148,15 +142,12 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
         return true;
     };
 
-    // Up to 128 frames are popped under a single release store to tail.
-    // The 4 KiB IPC batch is intentionally independent of the 64 KiB
-    // persistence batch, which is flushed before waiting for new input.
+    // Several ring reads can contribute to one storage write.
     constexpr std::size_t ipcBatchBytes = 4096;
     static_assert(ipcBatchBytes % kFrameSize == 0);
     std::array<std::byte, ipcBatchBytes> ipcBatch{};
 
-    // Before the listener starts, no frames can have been produced. The first
-    // space notification therefore acknowledges successful open and recovery.
+    // Before listen(), the first space notification signals successful storage recovery.
     if (!telemetry::ipc::notifyEvent(spaceReadyFd)) {
         return finish(EXIT_FAILURE);
     }
@@ -180,21 +171,17 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
             reportMetrics("running");
         }
 
-        // Flush even a partially filled batch before sleeping or reporting
-        // space available. Otherwise a quiet producer could leave data
-        // buffered indefinitely, despite the ring already being empty.
+        // Flush before sleeping so a quiet producer cannot leave a partial batch buffered.
         if (!flushBatch()) {
             return finish(EXIT_FAILURE);
         }
 
-        // Notify the server once after draining the frames currently available.
         if (consumedAny) {
             if (!telemetry::ipc::notifyEvent(spaceReadyFd)) {
                 return finish(EXIT_FAILURE);
             }
         }
 
-        // Finish after the producer closes and all queued frames have been consumed.
         if (ring.producerClosed() && ring.empty()) {
             if (!store.sync()) {
                 ++storageErrors;
@@ -205,9 +192,7 @@ int Reader::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd,
             return finish(EXIT_SUCCESS);
         }
 
-        // With monitoring enabled, wait for either IPC data or the next report.
-        // The Reader is the only consumer of dataReadyFd, so a readable eventfd
-        // can still be consumed using the existing blocking helper.
+        // Only this Reader consumes dataReadyFd, so a blocking read is safe after poll().
         reportMetrics("running");
         if (monitoring) {
             const auto remaining =

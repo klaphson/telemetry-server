@@ -184,7 +184,7 @@ std::size_t SharedRingBuffer::tryPopBatch(std::span<std::byte> frames) noexcept
                     (count - first) * kFrameSize);
     }
 
-    // Release the occupied slots only AFTER copying to private storage.
+    // The producer can reuse these slots as soon as it observes the new tail.
     m_layout->tail.store(tail + count, std::memory_order_release);
     return count;
 }
@@ -195,14 +195,7 @@ std::size_t SharedRingBuffer::pendingFrames() const noexcept
         return 0;
     }
 
-    /*
-     * Load tail first.
-     *
-     * tail only increases and head never moves
-     * backwards. Loading in this order prevents
-     * observing a newer tail with an older head,
-     * which could make unsigned subtraction wrap.
-     */
+    // Load tail first. Pairing a newer tail with an older head could wrap the subtraction.
     const std::uint64_t tail = m_layout->tail.load(std::memory_order_acquire);
 
     const std::uint64_t head = m_layout->head.load(std::memory_order_acquire);

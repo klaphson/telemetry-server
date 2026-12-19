@@ -1,4 +1,3 @@
-// Standalone C++20 controller for perf. Does not link into the server.
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -194,8 +193,7 @@ class NativeBinaries
     fs::path m_sender;
 };
 
-// Reject reports that contain only raw instruction addresses; in that situation
-// perf recorded events, but it did not actually provide useful C++ hotspots.
+// An address-only report means perf could not resolve the server symbols.
 void validateReport(const fs::path &path)
 {
     std::istringstream stream(readFile(path));
@@ -325,7 +323,7 @@ void runCommand(const std::vector<std::string> &arguments, const fs::path &log,
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
         kill(-pid, SIGKILL); // clean up descendants left by a failing benchmark
         const std::string details = tail(log);
-        const std::string lowered = details; // full log is available on disk
+        const std::string lowered = details;
         std::string hint = "See the log above and inspect the command's output.";
         if (lowered.find("Permission") != std::string::npos ||
             lowered.find("permitted") != std::string::npos ||
@@ -486,7 +484,7 @@ void selfTest()
 
 void checkWorkload()
 {
-    // CPU work to ensure the kernel can actually sample a running program.
+    // Keep the process busy long enough to collect CPU samples.
     std::uint64_t accumulator = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds{350};
     while (std::chrono::steady_clock::now() < deadline) {
@@ -529,9 +527,7 @@ void runProfile(const Options &o, const fs::path &executable)
     if (!fs::is_regular_file(server) || !fs::is_regular_file(sender)) {
         throw std::runtime_error("missing build-perf binaries; run make profile-cpu-build");
     }
-    // Docker Desktop mounts the project over VirtioFS, which can prevent perf
-    // from resolving build IDs. Execute unmodified copies from native /tmp.
-    // The original build and its production code are never modified.
+    // Run copies from /tmp because perf can fail to resolve build IDs on VirtioFS.
     const NativeBinaries native(server, sender);
     std::cout << "Native Linux executables: " << native.directory() << '\n';
     const auto runMode = [&](std::string_view mode) {
@@ -561,9 +557,7 @@ void runProfile(const Options &o, const fs::path &executable)
             if (!fs::exists(data) || fs::file_size(data) == 0) {
                 throw std::runtime_error("perf.data missing or empty");
             }
-            // Register durable copies in perf's build-id cache before the
-            // temporary native executables are removed. Perf also maintains
-            // this cache itself, but explicitly registering helps later reports.
+            // Cache symbols before the temporary executables are removed.
             for (const auto &binary : {native.server(), native.sender()}) {
                 try {
                     runCommand({o.perf, "buildid-cache", "--add", binary.string()},
@@ -574,8 +568,7 @@ void runProfile(const Options &o, const fs::path &executable)
                 }
             }
             const fs::path report = o.output / "report.txt";
-            // Aggregate Server and Reader CPU samples across all runs, but
-            // exclude Python and telemetry-load from this hotspot table.
+            // Aggregate Server and Reader samples across runs, excluding the sender and harness.
             runCommand({o.perf, "report", "--stdio", "--no-children", "-g", "none", "-n", "--comms",
                         "telemetry-serve", "--percentage", "relative", "--sort", "dso,symbol", "-i",
                         data.string()},

@@ -133,8 +133,7 @@ if [[ "${TELEMETRY_SANITIZER_CAPTURE:-}" == 1 ]]; then
     cat "$log"
 fi
 
-# A storage-open failure is a normal child exit, not a signal termination.
-# The persisted data file is a regular file, so it cannot be a parent directory.
+# A regular file used as a parent directory forces Reader startup to fail.
 "$1" --data-file "$data_file/invalid" >"$log" 2>&1 &
 server_pid=$!
 wait_for_exit 1

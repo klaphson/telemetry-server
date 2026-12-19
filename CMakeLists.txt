@@ -56,7 +56,6 @@ add_executable(telemetry-server src/main.cpp)
 target_link_libraries(telemetry-server PRIVATE Config Server Reader Ipc telemetry_build_options
     Threads::Threads)
 
-# Keep instrumentation/debug configurations independent of release hardening.
 if(TELEMETRY_ENABLE_HARDENING AND NOT TELEMETRY_ENABLE_SANITIZERS)
     set(hardened_config "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
     foreach(target IN ITEMS Config Protocol Storage Ipc Reader Server telemetry-server)
@@ -72,13 +71,11 @@ if(TELEMETRY_BUILD_BENCHMARKS)
     add_executable(telemetry-load bench/telemetry_load.cpp)
     target_link_libraries(telemetry-load PRIVATE Protocol telemetry_build_options)
 
-    # Development-only CLI tool: does not link into telemetry-server.
     add_executable(telemetry-profile-cpu bench/profile_cpu.cpp)
     target_link_libraries(telemetry-profile-cpu PRIVATE telemetry_build_options)
 endif()
 
 if(BUILD_TESTING)
-    # Restart, rotation and bounded write-failure checks use the production FileStore.
     add_executable(telemetry-storage-recovery-test tests/storage_recovery.cpp)
     target_link_libraries(telemetry-storage-recovery-test PRIVATE
         Storage Protocol telemetry_build_options Threads::Threads)
@@ -89,7 +86,7 @@ if(BUILD_TESTING)
             PROPERTIES TIMEOUT 15)
     endforeach()
 
-    # Genuine ENOSPC: only a private or explicitly authorized small tmpfs.
+    # The disk-full test returns 77 if it cannot isolate a small tmpfs.
     add_executable(telemetry-storage-enospc-test tests/storage_enospc.cpp)
     target_link_libraries(telemetry-storage-enospc-test PRIVATE
         Storage Protocol telemetry_build_options Threads::Threads)
@@ -98,7 +95,6 @@ if(BUILD_TESTING)
     set_tests_properties(telemetry_storage_recovery_enospc PROPERTIES
         TIMEOUT 20 SKIP_RETURN_CODE 77 RESOURCE_LOCK telemetry_enospc_mount)
 
-    # Process lifetime and fault-injection checks run as an isolated C++20 tool.
     add_executable(telemetry-process-failure-test tests/process_failure.cpp)
     target_link_libraries(telemetry-process-failure-test PRIVATE
         Protocol telemetry_build_options Threads::Threads)
@@ -112,7 +108,6 @@ if(BUILD_TESTING)
             TIMEOUT 25 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
 
-    # C++20 integration coverage for opt-in metrics, process and thread Reader.
     add_executable(telemetry-monitoring-test tests/monitoring_metrics.cpp)
     target_link_libraries(telemetry-monitoring-test PRIVATE
         Protocol telemetry_build_options Threads::Threads)
@@ -142,7 +137,6 @@ if(BUILD_TESTING)
             TIMEOUT 25 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
 
-    # C++20 integration harness: no Python or Catch2 required.
     add_executable(telemetry-multi-client-test tests/multi_client_tcp.cpp)
     target_link_libraries(telemetry-multi-client-test PRIVATE
         Protocol telemetry_build_options Threads::Threads)
@@ -160,7 +154,6 @@ if(BUILD_TESTING)
         telemetry_multi_client_thread
         PROPERTIES TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
 
-    # Small, bounded TCP protocol scenarios reuse the multi-client harness.
     foreach(mode IN ITEMS process thread)
         add_test(NAME telemetry_protocol_ingress_${mode}
             COMMAND $<TARGET_FILE:telemetry-multi-client-test>

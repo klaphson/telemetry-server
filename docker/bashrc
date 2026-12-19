@@ -1,7 +1,5 @@
-# Use nano for Git messages and other terminal editing.
 export EDITOR=nano VISUAL=nano GIT_EDITOR=nano
 
-# Readable container prompt: green user/host, blue directory.
 case "$TERM" in
     xterm*|*-256color|screen-256color) color_prompt=yes ;;
 esac
@@ -13,7 +11,7 @@ else
 fi
 unset color_prompt
 
-# Shares command history across all shells running in this workspace.
+# Share command history across workspace shells.
 HISTFILE=/root/.history/bash_history
 HISTCONTROL=ignoredups:erasedups
 HISTSIZE=10000
@@ -34,7 +32,6 @@ alias egrep='egrep --color=auto'
 alias fgrep='fgrep --color=auto'
 alias psf='ps -ef --forest'
 
-# Command and argument completion, including Git.
 if [[ $- == *i* ]] && ! shopt -oq posix; then
     if [[ -r /usr/share/bash-completion/bash_completion ]]; then
         source /usr/share/bash-completion/bash_completion

@@ -22,7 +22,6 @@
 namespace
 {
 
-// Strings retain embedded zero bytes and make concatenation/fragmentation convenient.
 std::string frameBytes(std::uint64_t timestamp = 3)
 {
     const auto frame = telemetry::protocol::encode({1, 2, timestamp, 1.0});
@@ -68,8 +67,7 @@ struct DescriptorPair {
 
 } // namespace
 
-// A friend fixture exercises individual event handlers without running the server
-// loop or binding its fixed TCP port. All descriptors are real and nonblocking.
+// Drive handlers directly with nonblocking socket pairs to control event order.
 struct ServerTestAccess {
     Descriptor epoll{epoll_create1(EPOLL_CLOEXEC)};
     DescriptorPair listener;
@@ -170,8 +168,6 @@ struct ServerTestAccess {
         REQUIRE(ring.empty());
         REQUIRE(bytes <= SharedRingBuffer::capacityBytes);
         REQUIRE(bytes % frameSize == 0);
-        // Setup is not the behavior under test. Transfer 128 frames per
-        // assertion instead of paying Catch2 overhead for every frame.
         constexpr std::size_t batchFrames = 128;
         const auto frame = frameBytes(0);
         std::string batch;
@@ -335,7 +331,7 @@ TEST_CASE_METHOD(ServerTestAccess, "draining never resumes ingress", "[backpress
     drainState();
     const auto record = frameBytes();
     REQUIRE(ring.tryPushBatch(std::as_bytes(std::span(record))) == 1);
-    // Shutdown has already unregistered the listener; trying to resume would fail.
+    // Resuming after shutdown would access the unregistered listener.
     REQUIRE(epoll_ctl(epoll.fd, EPOLL_CTL_DEL, listener.fds[0], nullptr) == 0);
     REQUIRE(readRing() == record);
     REQUIRE(event(spaceReady.fd, EPOLLIN));
@@ -503,8 +499,7 @@ TEST_CASE_METHOD(ServerTestAccess, "valid frames notify before a later protocol 
     REQUIRE(readRing() == valid);
 }
 
-// Unlike TCP send boundaries, these separate handler calls deliberately
-// force the decoder to see a partial frame before the remaining bytes arrive.
+// Separate handler calls force the decoder to see a partial frame.
 TEST_CASE_METHOD(ServerTestAccess, "all two-part frame splits preserve exact bytes",
                  "[protocol_ingress]")
 {
@@ -616,7 +611,7 @@ TEST_CASE_METHOD(ServerTestAccess, "EOF discards every incomplete tail but prese
         expectNotifications(1);
         REQUIRE(readRing() == prefix);
         REQUIRE(acceptedFrames() == tail);
-        // Current policy logs truncated EOF separately from protocol errors.
+        // A truncated frame at EOF is logged separately from malformed headers.
         REQUIRE(protocolErrors() == 0);
     }
     const auto valid = frameBytes(92);
@@ -722,9 +717,7 @@ TEST_CASE_METHOD(ServerTestAccess, "ingress update failures propagate from event
     }
     SECTION("resume failure")
     {
-        // The normal resume uses EPOLL_CTL_ADD because pausing unregisters
-        // the client. Force that ADD to fail with EEXIST by leaving the
-        // client registered, rather than removing it (which makes ADD work).
+        // Leave the client registered so EPOLL_CTL_ADD fails with EEXIST on resume.
         paused = true;
         REQUIRE(eventfd_write(spaceReady.fd, 1) == 0);
         REQUIRE_FALSE(event(spaceReady.fd, EPOLLIN));
