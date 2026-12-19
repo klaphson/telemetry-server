@@ -32,6 +32,10 @@ run-service: build
 test: build
 	ctest --test-dir build --output-on-failure
 
+.PHONY: release-check
+release-check:
+	bash tests/check_release.sh
+
 sanitizer-build:
 	cmake -S . -B build-sanitized -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DTELEMETRY_ENABLE_SANITIZERS=ON
 	cmake --build build-sanitized

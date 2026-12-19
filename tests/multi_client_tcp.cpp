@@ -800,6 +800,55 @@ void finishClient(int fd, long timeoutSeconds = 5)
     waitForPeerClose(fd, false, timeoutSeconds);
 }
 
+void runV1Compatibility(const fs::path &binary, std::string_view mode)
+{
+    // Keep both frames independent of the current codec and its frame-size constant.
+    constexpr unsigned char bytes[] = {
+        0x54, 0x4c, 0x52, 0x59, 0x00, 0x01, 0x00, 0x20, // TLRY v1, 32 bytes
+        0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x07, // quick-start IDs
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // timestamp 1
+        0x40, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // value 44.0
+        0x54, 0x4c, 0x52, 0x59, 0x00, 0x01, 0x00, 0x20, // second TLRY v1 frame
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, // IDs
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, // timestamp
+        0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, // NaN with payload 0x1234
+    };
+    static_assert(sizeof(bytes) == 64);
+    TemporaryDirectory directory("telemetry-v1-");
+    const auto data = directory.path() / "records.bin";
+    const auto log = directory.path() / "server.log";
+    {
+        // Simulate a v1 file interrupted seven bytes into the next frame.
+        std::ofstream file(data, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes), 32 + 7);
+        file.close();
+        require(file.good(), "could not prepare v1 file");
+    }
+
+    try {
+        const auto port = allocatePort();
+        ServerProcess server(binary, mode, port, data, log);
+        server.waitReady();
+        require(fs::file_size(data) == 32, "v1 recovery did not trim only the incomplete tail");
+        auto socket = connectClient(port);
+        sendAll(socket.get(), std::as_bytes(std::span{bytes}).subspan(32));
+        finishClient(socket.get());
+        waitForFile(data, sizeof(bytes), server);
+        server.stopGracefully();
+        const auto stored = readFile(data);
+        require(stored.size() == sizeof(bytes) &&
+                    std::memcmp(stored.data(), bytes, sizeof(bytes)) == 0,
+                "v1 file prefix or appended TCP frame changed");
+        if (std::getenv("TELEMETRY_SANITIZER_CAPTURE") != nullptr) {
+            std::cout << logContents(log) << '\n';
+        }
+        std::cout << "v1 compatibility mode=" << mode << " verified=PASS\n";
+    } catch (...) {
+        std::cerr << "v1 server log (" << mode << "):\n" << logContents(log) << '\n';
+        throw;
+    }
+}
+
 void runProtocolMode(const fs::path &binary, std::string_view mode)
 {
     TemporaryDirectory directory("telemetry-protocol-");
@@ -1507,19 +1556,22 @@ int main(int argc, char* argv[])
              scenario != "--soak" && scenario != "--backpressure" &&
              scenario != "--crash-restart" && scenario != "--reader-crash-restart" &&
              scenario != "--client-limit" && scenario != "--fd-limit" &&
-             scenario != "--bind-address")) {
-            std::cerr << "Usage: telemetry-multi-client-test [--self-test | SERVER "
-                         "--mode|--protocol|--stress|--soak|--backpressure|--crash-restart|"
-                         "--reader-crash-restart|--client-limit|--fd-limit|--bind-address "
-                         "process|thread "
-                         "[SOAK_ROUNDS]]\n";
+             scenario != "--bind-address" && scenario != "--compat-v1")) {
+            std::cerr
+                << "Usage: telemetry-multi-client-test [--self-test | SERVER "
+                   "--mode|--protocol|--stress|--soak|--backpressure|--crash-restart|"
+                   "--reader-crash-restart|--client-limit|--fd-limit|--bind-address|--compat-v1 "
+                   "process|thread "
+                   "[SOAK_ROUNDS]]\n";
             return 2;
         }
         const fs::path binary = fs::absolute(argv[1]);
         require(fs::is_regular_file(binary), "compiled Server binary not found");
         const std::string_view mode = argv[3];
         require(mode == "process" || mode == "thread", "invalid Reader mode");
-        if (scenario == "--protocol") {
+        if (scenario == "--compat-v1") {
+            runV1Compatibility(binary, mode);
+        } else if (scenario == "--protocol") {
             runProtocolMode(binary, mode);
         } else if (scenario == "--mode") {
             runMode(binary, mode);

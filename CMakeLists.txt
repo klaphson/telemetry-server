@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(telemetry_server VERSION 0.1.0 LANGUAGES CXX)
+project(telemetry_server VERSION 1.0.0 LANGUAGES CXX)
+set(TELEMETRY_VERSION "${PROJECT_VERSION}-rc.1")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +54,7 @@ add_subdirectory(Reader)
 
 find_package(Threads REQUIRED)
 add_executable(telemetry-server src/main.cpp)
+target_compile_definitions(telemetry-server PRIVATE TELEMETRY_VERSION="${TELEMETRY_VERSION}")
 target_link_libraries(telemetry-server PRIVATE Config Server Reader Ipc telemetry_build_options
     Threads::Threads)
 
@@ -76,6 +78,11 @@ if(TELEMETRY_BUILD_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME telemetry_cli
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cli.sh"
+            $<TARGET_FILE:telemetry-server> "${TELEMETRY_VERSION}")
+    set_tests_properties(telemetry_cli PROPERTIES TIMEOUT 15)
+
     add_executable(telemetry-storage-recovery-test tests/storage_recovery.cpp)
     target_link_libraries(telemetry-storage-recovery-test PRIVATE
         Storage Protocol telemetry_build_options Threads::Threads)
@@ -155,10 +162,13 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
 
     foreach(mode IN ITEMS process thread)
+        add_test(NAME telemetry_v1_compat_${mode}
+            COMMAND $<TARGET_FILE:telemetry-multi-client-test>
+                $<TARGET_FILE:telemetry-server> --compat-v1 ${mode})
         add_test(NAME telemetry_protocol_ingress_${mode}
             COMMAND $<TARGET_FILE:telemetry-multi-client-test>
                 $<TARGET_FILE:telemetry-server> --protocol ${mode})
-        set_tests_properties(telemetry_protocol_ingress_${mode} PROPERTIES
+        set_tests_properties(telemetry_protocol_ingress_${mode} telemetry_v1_compat_${mode} PROPERTIES
             TIMEOUT 45 RESOURCE_LOCK telemetry_tcp_port)
     endforeach()
 

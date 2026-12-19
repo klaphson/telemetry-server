@@ -81,6 +81,9 @@ jobs:
       - name: Verify Release executable hardening
         if: matrix.build_type == 'Release'
         run: bash tests/check_elf_hardening.sh build-ci/telemetry-server
+      - name: Compare two clean production builds and check the release CLI
+        if: matrix.build_type == 'Release'
+        run: make release-check
       - name: Run CTest including Python and process tests
         env:
           CI_SANITIZERS: ${{ matrix.sanitizers }}

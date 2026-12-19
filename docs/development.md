@@ -153,5 +153,6 @@ Use `process` or `thread` and 1–64 rounds for a custom soak.
 - [CI](../.github/workflows/ci.yml) runs Debug, Release, sanitizer, fuzz,
   formatting, static analysis and packaging jobs. It checks thread mode
   separately with ThreadSanitizer. The [report check](../tests/check_ci_report.py)
-  rejects skipped or missing required cases. Long tests run nightly or via
+  rejects skipped or missing required cases. Release CI also runs
+  [`make release-check`](releases.md#reproducible-builds). Long tests run nightly or via
   manual dispatch with `run_stress`.

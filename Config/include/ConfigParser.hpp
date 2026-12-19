@@ -9,7 +9,7 @@
 namespace telemetry::config
 {
 
-enum class ParseStatus { Success, HelpRequested, Error };
+enum class ParseStatus { Success, HelpRequested, VersionRequested, Error };
 
 [[nodiscard]]
 ParseStatus parseArguments(int argc, char* const argv[], AppConfig &config,

@@ -100,6 +100,10 @@ ParseStatus parseArguments(int argc, char* const argv[], AppConfig &config,
             return ParseStatus::HelpRequested;
         }
 
+        if (argument == "--version") {
+            return ParseStatus::VersionRequested;
+        }
+
         if (argument == "--quiet") {
             config.quiet = true;
             continue;
@@ -241,17 +245,22 @@ ParseStatus parseArguments(int argc, char* const argv[], AppConfig &config,
 
 void printUsage(std::ostream &output, std::string_view programName)
 {
+    const AppConfig defaults;
     output << "usage: " << programName << " [options]\n\n"
            << "options:\n"
            << "  --reader-mode process|thread (default: process)\n"
-           << "  --bind-address IPv4 (default: 127.0.0.1)\n"
-           << "  --port PORT\n"
-           << "  --max-clients N (1..4096, default: 256)\n"
-           << "  --data-file PATH\n"
-           << "  --segment-bytes BYTES\n"
-           << "  --sync-bytes BYTES\n"
-           << "  --stats-interval-ms N (0=off, otherwise 100..60000)\n"
+           << "  --bind-address IPv4 (default: " << defaults.bindAddress << ")\n"
+           << "  --port PORT (1..65535, default: " << defaults.port << ")\n"
+           << "  --max-clients N (1..4096, default: " << defaults.maxClients << ")\n"
+           << "  --data-file PATH (default: " << defaults.dataFilePath << ")\n"
+           << "  --segment-bytes BYTES (positive multiple of " << telemetry::protocol::kFrameSize
+           << ", default: " << defaults.maxSegmentBytes << ")\n"
+           << "  --sync-bytes BYTES (0 disables threshold, at most segment size, default: "
+           << defaults.syncEveryBytes << ")\n"
+           << "  --stats-interval-ms N (0=off, otherwise 100..60000, default: "
+           << defaults.statsIntervalMs << ")\n"
            << "  --quiet (suppress per-record logs)\n"
+           << "  --version (print server version and exit)\n"
            << "  -h, --help\n";
 }
 

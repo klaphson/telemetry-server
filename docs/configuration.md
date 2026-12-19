@@ -1,9 +1,15 @@
 # Configuration
 
-Run `./build/telemetry-server --help` or `-h` to print usage. Pass each value
-as a separate argument, as in `--port 9100`. Numbers are unsigned decimal
-integers with no units. [Config](../Config/src/ConfigParser.cpp) rejects
-unknown options, positional arguments and invalid values before startup.
+Run `./build/telemetry-server --help` or `-h` to print usage. Use
+`./build/telemetry-server --version` for the server version. Both queries
+write to stdout and exit successfully before opening storage or listening.
+Use either query on its own. Parsing stops when it reaches a query option.
+The [TLRY version](protocol.md) is independent of the server version.
+
+Pass each value as a separate argument, as in `--port 9100`. Numbers are
+unsigned decimal integers with no units. [Config](../Config/src/ConfigParser.cpp) rejects
+unknown options, positional arguments and invalid values before startup,
+prints diagnostics to stderr and exits with status 1.
 
 ## Command-line options
 

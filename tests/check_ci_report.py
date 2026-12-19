@@ -6,6 +6,9 @@ from pathlib import Path
 
 
 REQUIRED = {
+    "telemetry_cli",
+    "telemetry_v1_compat_process",
+    "telemetry_v1_compat_thread",
     "telemetry_storage_recovery_enospc",
     "telemetry_storage_recovery_path-safety",
     "telemetry_bind_address_process",

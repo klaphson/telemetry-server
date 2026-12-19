@@ -195,6 +195,11 @@ int main(int argc, char* argv[], char* envp[])
 
     const ParseStatus parseStatus = parseArguments(argc, argv, config, std::cerr);
 
+    if (parseStatus == ParseStatus::VersionRequested) {
+        std::cout << "telemetry-server " << TELEMETRY_VERSION << '\n';
+        return EXIT_SUCCESS;
+    }
+
     if (parseStatus == ParseStatus::HelpRequested) {
 
         printUsage(std::cout, argv[0]);

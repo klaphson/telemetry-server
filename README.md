@@ -36,6 +36,9 @@ TLRY has no delivery acknowledgement. A crash can lose queued or unsynced
 frames. **Keep the listener on loopback or a trusted network.** Traffic is
 unencrypted and clients are unauthenticated.
 
+Run `./build/telemetry-server --version` to identify a build. See the
+[changelog](CHANGELOG.md) for the current candidate and upgrade notes.
+
 ## Documentation
 
 | Guide | What it covers |
@@ -47,5 +50,6 @@ unencrypted and clients are unauthenticated.
 | [Operations](docs/operations.md) | systemd installation, metrics and troubleshooting |
 | [Security](docs/security.md) | Trust boundaries, controls and remaining risks |
 | [Development](docs/development.md) | Docker, tests, sanitizers, fuzzing and CI |
+| [Releases](docs/releases.md) | CLI and TLRY compatibility, reproducible builds and release checklist |
 | [Performance](docs/performance.md) | Lessons from batching, Reader modes and storage syncs |
 | [Running benchmarks](docs/benchmarks.md) | Throughput, syscall tracing and CPU profiling |
