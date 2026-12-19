@@ -59,6 +59,17 @@ baseline, kill a process during another burst and verify the surviving
 bytes. If the file is aligned, the test adds a 17-byte tail offline to check
 truncation on restart. It then verifies new records and clean shutdown.
 
+To check [shutdown](architecture.md#shutdown-and-failure-paths) with a
+suspended Reader, run these cases after `make build`. The two timeout cases
+take about 10 seconds each. Look for `ring_pending_bytes=0` and
+`ring_pending_bytes=32` in the timeout logs. The resume case checks EOF
+and compares the saved frame byte for byte.
+
+```bash
+TELEMETRY_SANITIZER_CAPTURE=1 ctest --test-dir build -V --no-tests=error \
+    -R '^telemetry_process_failure_(stopped-reader-timeout|queued-reader-(timeout|resume))$'
+```
+
 [Short-write tests](../tests/storage_recovery.cpp) use `RLIMIT_FSIZE` to
 cause `EFBIG`. The [disk-full test](../tests/storage_enospc.cpp) fills a
 private 512 KiB tmpfs to produce `ENOSPC`. If user or mount namespaces are

@@ -239,8 +239,9 @@ int Server::run(SharedRingBuffer &ring, int dataReadyFd, int spaceReadyFd, int s
             }
         }
 
-        if (state == State::Draining && ring.empty()) {
-
+        // Return so main can close the producer and start the Reader shutdown wait.
+        // Reader drains any published frames before it reports EOF.
+        if (state == State::Draining) {
             result = EXIT_SUCCESS;
             break;
         }

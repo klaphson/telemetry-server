@@ -56,8 +56,8 @@ bool blockManagedSignals(sigset_t &mask, bool processMode)
     return true;
 }
 
-// The timeout applies only to the final child wait. Draining the ring can take longer.
-bool waitForReaderExit(pid_t readerPid, int &status)
+// Draining the ring, the final sync and child exit share one deadline.
+bool waitForReaderExit(pid_t readerPid, int &status, const SharedRingBuffer &ring)
 {
     using namespace std::chrono_literals;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -76,7 +76,8 @@ bool waitForReaderExit(pid_t readerPid, int &status)
         }
 
         if (std::chrono::steady_clock::now() >= deadline) {
-            std::cerr << "[main] reader shutdown timeout after 10s; sending SIGKILL\n";
+            std::cerr << "[main] reader shutdown timeout after 10s; sending SIGKILL"
+                      << " ring_pending_bytes=" << ring.pendingBytes() << '\n';
             if (kill(readerPid, SIGKILL) == -1 && errno != ESRCH) {
                 perror("kill timed-out reader");
             }
@@ -322,7 +323,7 @@ int main(int argc, char* argv[], char* envp[])
         close(spaceReadyFd);
 
         int status = 0;
-        (void)waitForReaderExit(readerPid, status);
+        (void)waitForReaderExit(readerPid, status, ring);
         return EXIT_FAILURE;
     }
 
@@ -348,7 +349,7 @@ int main(int argc, char* argv[], char* envp[])
     close(spaceReadyFd);
 
     int status = 0;
-    if (!waitForReaderExit(readerPid, status)) {
+    if (!waitForReaderExit(readerPid, status, ring)) {
         return EXIT_FAILURE;
     }
 
