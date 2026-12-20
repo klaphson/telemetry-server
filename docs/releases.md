@@ -68,7 +68,9 @@ sha256sum build-release/telemetry-server
       in the form `## VERSION (DATE)`.
 - [ ] On the exact commit to be released, verify [CI](../.github/workflows/ci.yml)
       including Debug, Release, sanitizers, fuzzing, static checks and packaging.
-      Run the [long tests](development.md#stress-and-soak-tests) separately.
+      Verify the [long tests](development.md#stress-and-soak-tests) on the
+      same commit. Pushes to `release/v*` branches run them automatically.
+      If merging creates a new commit, dispatch CI on it with `run_stress`.
 - [ ] Run `make release-check` and compare the retained binary as above.
       Record the commit, toolchain versions, architecture and SHA-256.
 - [ ] On an isolated systemd host, verify [installation, readiness and stop](operations.md)

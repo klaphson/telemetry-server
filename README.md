@@ -37,7 +37,7 @@ frames. **Keep the listener on loopback or a trusted network.** Traffic is
 unencrypted and clients are unauthenticated.
 
 Run `./build/telemetry-server --version` to identify a build. See the
-[changelog](CHANGELOG.md) for the current candidate and upgrade notes.
+[changelog](CHANGELOG.md) for release and upgrade notes.
 
 ## Documentation
 

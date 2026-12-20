@@ -1,27 +1,28 @@
 # Changelog
 
-## 1.0.0-rc.1 (unreleased)
+## 1.0.0 (2026-12-20)
 
-First release candidate for the Linux telemetry server. The server version
-and the TLRY protocol version advance independently.
+The first stable release of telemetry-server for Linux keeps the CLI,
+defaults and TLRY v1 data format tested in 1.0.0-rc.1. Run
+`telemetry-server --version` to confirm `telemetry-server 1.0.0`.
 
 ### Interfaces
 
-- Added `--version` and expanded `--help` with defaults and limits. Existing
-  server options and defaults are unchanged.
-- Retained TLRY v1 on TCP and in storage. Existing 32-byte records need no
-  conversion. Both Reader modes use the same file format.
+- `--help` lists command-line options, defaults and limits.
+- TCP, active files and rotated archives use the same 32-byte TLRY v1
+  frames in both Reader modes. Existing complete records need no conversion.
 
-### Included in the first release candidate
+### Server and storage
 
 - IPv4 TCP ingestion with per-client framing, a bounded shared queue and
   backpressure. The default listener is `127.0.0.1:9000`.
 - A separate Reader process by default, with an experimental thread mode.
-  File rotation, byte-based sync and recovery of incomplete file tails.
+  The Reader rotates files, syncs after a configurable number of bytes
+  and trims incomplete records from the end of the active file on restart.
 - Optional metrics, Reader heartbeat reports and a systemd unit with
   readiness notification.
-- A common 10-second process shutdown wait for draining, syncing and
-  exiting, including when a suspended Reader has queued data.
+- In process mode, the Reader has 10 seconds to drain queued frames, sync
+  and exit once the parent starts waiting. Thread mode has no timed join.
 
 ### Upgrade notes
 

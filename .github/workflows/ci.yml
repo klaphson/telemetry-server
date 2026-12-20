@@ -102,7 +102,10 @@ jobs:
 
   stress:
     name: Optional Release stress and soak
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_stress)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_stress) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
