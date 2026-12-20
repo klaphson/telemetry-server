@@ -1,0 +1,36 @@
+name: Verify 1.0.0 on systemd
+
+on:
+  push:
+    branches: [verify/v1.0.0-systemd]
+
+permissions:
+  contents: read
+
+jobs:
+  systemd:
+    name: Upgrade, restart and roll back on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LC_ALL: C
+      TZ: UTC
+      SOURCE_DATE_EPOCH: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check host and build tools
+        run: |
+          test "$(cat /proc/1/comm)" = systemd
+          systemctl --version
+          uname -m
+          g++ --version
+          ld --version
+          cmake --version
+          ninja --version
+          sudo useradd --system --user-group --no-create-home \
+              --home-dir /var/lib/telemetry-server --shell /usr/sbin/nologin telemetry
+      - name: Exercise both pinned versions on a disposable VM
+        run: python3 -u tests/verify_systemd_1_0_0.py
